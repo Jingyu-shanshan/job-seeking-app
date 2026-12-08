@@ -11,7 +11,7 @@ export const DocumentBlockSchema = Type.Union([
   Type.Object({ type: Type.Literal('headline'), text: Type.String() }),
   Type.Object({
     type: Type.Literal('contact'),
-    /** Shown on one line; `href` is a mailto: or https link, or null for plain text. */
+    /** `href` is a mailto: or https link, or null for plain text. */
     items: Type.Array(
       Type.Object({ text: Type.String(), href: Type.Union([Type.String(), Type.Null()]) }),
     ),
@@ -33,9 +33,11 @@ export const DocumentPdfSchema = Type.Object({
   createdAt: Type.String({ format: 'date-time' }),
   fileName: Type.String(),
   pages: Type.Integer({ minimum: 1 }),
+  /** The upload found very little content on the last page of a multi-page PDF. */
+  sparseLastPage: Type.Boolean(),
   bytes: Type.Integer({ minimum: 1 }),
   sha256: Type.String(),
-  /** Its text is still the document's text: nothing was edited, left out or changed since. */
+  /** Its text still matches the document, and saved link targets have not changed. */
   current: Type.Boolean(),
 });
 

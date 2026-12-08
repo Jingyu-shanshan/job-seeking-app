@@ -11,6 +11,9 @@ const statusLabels: Record<Fact['current']['status'], string> = {
   retired: 'Withdrawn',
 };
 
+export const factEvidenceHint =
+  'Include the project context, what you personally did, how you verified it or what you delivered, and who achieved the result.';
+
 @Component({
   selector: 'app-fact-card',
   imports: [DatePipe],
@@ -30,8 +33,15 @@ const statusLabels: Record<Fact['current']['status'], string> = {
     @if (editing()) {
       <label>
         Text
-        <textarea rows="4" [value]="draft()" (input)="draft.set(area.value)" #area></textarea>
+        <textarea
+          #area
+          rows="4"
+          [value]="draft()"
+          [attr.aria-describedby]="'fact-evidence-' + f.id"
+          (input)="draft.set(area.value)"
+        ></textarea>
       </label>
+      <p class="hint" [id]="'fact-evidence-' + f.id">{{ evidenceHint }}</p>
       <p class="hint">
         Saving adds a new version to confirm with both permissions off. The old one is kept.
       </p>
@@ -194,6 +204,7 @@ export class FactCard {
   protected readonly editing = signal(false);
   protected readonly draft = linkedSignal(() => this.fact().current.body);
   protected readonly status = computed(() => statusLabels[this.fact().current.status]);
+  protected readonly evidenceHint = factEvidenceHint;
 
   protected statusLabel(version: Fact['current']) {
     return statusLabels[version.status].toLowerCase();

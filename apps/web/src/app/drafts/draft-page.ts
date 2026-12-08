@@ -93,6 +93,10 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
             <p class="review-intro">
               Read every statement against its evidence before using the document.
             </p>
+            <ul>
+              <li>Does the opening show your strongest evidence for this role?</li>
+              <li>Which repeated points can you leave out?</li>
+            </ul>
             <p>
               For {{ d.title }}{{ d.company ? ' at ' + d.company : '' }}. Written by
               {{ d.model }} on {{ d.createdAt | date: 'd MMM y, HH:mm' }} from

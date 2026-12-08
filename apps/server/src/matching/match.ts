@@ -1,12 +1,17 @@
 import { withModelLock } from '../model/lock.ts';
-import type { RequirementKind } from '@jsa/shared';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { httpError } from '../http-error.ts';
 import { recordFailedCall } from '../jd/summarise.ts';
 import { ModelError, chatJson, deepseek, type CallUsage } from '../model/deepseek.ts';
-import { checkMatchAnswer, evidenceVerdict, matchOutdated } from '../rules/match.ts';
-import { latestMatches, loadFactState } from './check.ts';
+import { checkMatchAnswer, evidenceVerdict } from '../rules/match.ts';
+import {
+  latestMatches,
+  loadCurrentRequirements,
+  loadFactState,
+  matchChanges,
+  verifiedRequirements,
+} from './check.ts';
 
 // Evidence matching (T06): one DeepSeek request per click compares a job text's requirements with
 // the facts the user allowed to be sent. The request holds those requirements and facts and
@@ -28,6 +33,12 @@ const example = {
       note: 'It asks for five years of Kubernetes; they have two.',
     },
     { ref: 'R3', outcome: 'unknown', facts: [], note: 'No fact mentions Finnish.' },
+    {
+      ref: 'R4',
+      outcome: 'unknown',
+      facts: ['F7'],
+      note: 'Azure Event Hubs and REST API work show event-driven integration skills. Evidence of hands-on Azure Logic Apps experience is missing.',
+    },
   ],
 };
 
@@ -38,9 +49,9 @@ ${JSON.stringify(example, null, 2)}
 
 Rules:
 1. Give every requirement ref exactly once.
-2. "outcome" is "met" only when the cited facts show that the job seeker meets the requirement, and "unmet" only when the cited facts show that they do not, for example fewer years than asked. Otherwise it is "unknown". A requirement that no fact mentions is "unknown", not "unmet".
-3. "facts" lists the refs of the facts the outcome rests on. For "unknown" it may list facts that partly cover the requirement, or none.
-4. "note" is one short sentence in English, about the job seeker, that says what the cited facts show or what is missing. Do not mention refs: the job seeker never sees them. Never claim anything the facts do not say, and never guess.`;
+2. "outcome" is "met" only when the cited facts show that the job seeker meets the requirement, and "unmet" only when the cited facts show that they do not, for example fewer years than asked. Otherwise it is "unknown". Each named product needs its own hands-on evidence when the requirement asks for hands-on experience. Working with one product is transferable to related work, but cannot prove use of another. Azure Event Hubs or REST API experience can support event-driven integration, but does not establish experience using Azure Logic Apps or Azure Functions.
+3. "facts" lists the refs of the facts the outcome rests on. If experience only partly covers the requirement, mark it "unknown" and cite the related facts. If none are relevant, give "unknown" with an empty list.
+4. "note" is short and in English. When there is related experience, explain what it shows and what evidence is still missing. Do not mention refs: the job seeker never sees them. Never claim anything the facts do not say, and never guess.`;
 
 const maxAnswerTokens = 8000;
 
@@ -65,20 +76,17 @@ async function matchSnapshotUnlocked({
   log,
   snapshotId,
 }: Omit<MatchOptions, 'pool'> & { pool: PoolClient }): Promise<void> {
-  const exists = await pool.query('select 1 from job_snapshot where id = $1', [snapshotId]);
-  if (!exists.rowCount) throw httpError(404, 'There is no such job text.');
+  const { rows } = await pool.query<{ body: string }>(
+    'select body from job_snapshot where id = $1',
+    [snapshotId],
+  );
+  const snapshot = rows[0];
+  if (!snapshot) throw httpError(404, 'There is no such job text.');
 
   // Only requirements whose quotes are in the text: the others are to be confirmed.
-  const { rows: requirements } = await pool.query<{
-    id: string;
-    body: string;
-    quote: string;
-    kind: RequirementKind;
-  }>(
-    `select id, body, quote, kind from job_requirement
-     where job_snapshot_id = $1 and removed_at is null and quote_verified
-     order by created_at, id`,
-    [snapshotId],
+  const requirements = verifiedRequirements(
+    await loadCurrentRequirements(pool, snapshotId),
+    snapshot.body,
   );
   if (requirements.length === 0) {
     throw httpError(
@@ -94,15 +102,7 @@ async function matchSnapshotUnlocked({
     );
   }
   const latest = (await latestMatches(pool, [snapshotId])).get(snapshotId);
-  if (
-    latest &&
-    matchOutdated({
-      sentFacts: latest.sentFacts,
-      sendableFacts: facts.sendable.map((f) => f.versionId),
-      matchedRequirements: latest.requirements.keys(),
-      currentRequirements: requirements.map((r) => r.id),
-    }).length === 0
-  ) {
+  if (latest && matchChanges(latest, facts, requirements).length === 0) {
     throw httpError(409, 'This job is already matched with your current facts and requirements.');
   }
 

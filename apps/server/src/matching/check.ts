@@ -4,13 +4,15 @@ import type {
   FactKind,
   JobVerdict,
   Outcome,
+  Requirement,
   RequirementKind,
   SummaryFields,
 } from '@jsa/shared';
 import type { Pool, PoolClient } from 'pg';
 import { loadFacts } from '../facts/routes.ts';
 import { checkJob } from '../rules/criteria.ts';
-import { mustHavesOutcome } from '../rules/match.ts';
+import { matchOutdated, mustHavesOutcome } from '../rules/match.ts';
+import { quoteFinder } from '../rules/quote.ts';
 import { loadCriteria } from './criteria.ts';
 
 // Loads what the criteria are checked against and checks jobs (T06). Used by the job list and the
@@ -57,6 +59,33 @@ export interface MatchedRequirement {
   factVersionIds: string[];
 }
 
+export interface RequirementRow {
+  id: string;
+  body: string;
+  quote: string;
+  quote_verified: boolean;
+  kind: Requirement['kind'];
+  origin: Requirement['origin'];
+  created_at: Date;
+}
+
+export async function loadCurrentRequirements(pool: Pool | PoolClient, snapshotId: string) {
+  const { rows } = await pool.query<RequirementRow>(
+    `select id, body, quote, quote_verified, kind, origin, created_at from job_requirement
+     where job_snapshot_id = $1 and removed_at is null order by created_at, id`,
+    [snapshotId],
+  );
+  return rows;
+}
+
+export function verifiedRequirements<R extends Pick<RequirementRow, 'quote' | 'quote_verified'>>(
+  requirements: readonly R[],
+  jobText: string,
+): R[] {
+  const find = quoteFinder(jobText);
+  return requirements.filter((r) => r.quote_verified && find(r.quote) >= 0);
+}
+
 export interface LatestMatch {
   id: string;
   createdAt: Date;
@@ -64,6 +93,19 @@ export interface LatestMatch {
   costUsd: number;
   sentFacts: string[];
   requirements: Map<string, MatchedRequirement>;
+}
+
+export function matchChanges(
+  match: LatestMatch,
+  facts: FactState,
+  requirements: readonly RequirementRow[],
+): string[] {
+  return matchOutdated({
+    sentFacts: match.sentFacts,
+    sendableFacts: facts.sendable.map((f) => f.versionId),
+    matchedRequirements: match.requirements.keys(),
+    currentRequirements: requirements.map((r) => r.id),
+  });
 }
 
 /** The latest match of each snapshot that has one. */

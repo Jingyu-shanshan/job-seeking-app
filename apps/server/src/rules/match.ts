@@ -141,7 +141,15 @@ export function mustHavesOutcome({
     };
   }
   const open = now.filter((r) => r.outcome === 'unknown');
-  if (open.length) return unknown(`No evidence in your facts for ${listOf(open)}.`, open[0]!.quote);
+  if (open.length) {
+    const hasRelatedFacts = open.some((r) =>
+      matched.get(r.id)?.factVersionIds.some((id) => validFactVersions.has(id)),
+    );
+    const reason = hasRelatedFacts
+      ? `There are related facts. More evidence is needed for ${listOf(open)}.`
+      : `No evidence in your facts for ${listOf(open)}.`;
+    return unknown(reason, open[0]!.quote);
+  }
   const n = mustHaves.length;
   return {
     outcome: 'met',

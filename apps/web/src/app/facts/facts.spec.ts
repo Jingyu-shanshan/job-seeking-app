@@ -35,6 +35,9 @@ const fact = (fields: Partial<Fact> = {}, current: Partial<Fact['current']> = {}
   ...fields,
 });
 
+const evidenceGuidance =
+  'Include the project context, what you personally did, how you verified it or what you delivered, and who achieved the result.';
+
 async function settle() {
   await new Promise((resolve) => setTimeout(resolve));
   TestBed.tick();
@@ -178,6 +181,26 @@ describe('Facts', () => {
     await settle();
     expect(text(page().querySelector('app-fact-card'))).toContain('Confirmed Version 1');
     expect(button('Confirm')).toBeUndefined();
+  });
+
+  it('describes what to include when editing evidence in a fact', async () => {
+    await load([fact({ kind: 'experience' })]);
+    button('Edit')!.click();
+    await fixture.whenStable();
+
+    const area = page().querySelector<HTMLTextAreaElement>('app-fact-card textarea')!;
+    const description = document.getElementById(area.getAttribute('aria-describedby') ?? '');
+    expect(text(description)).toBe(evidenceGuidance);
+  });
+
+  it('describes what to include when adding evidence as a new fact', async () => {
+    await load([]);
+    const form = page().querySelector<HTMLDetailsElement>('details')!;
+    form.open = true;
+
+    const area = form.querySelector('textarea')!;
+    const description = document.getElementById(area.getAttribute('aria-describedby') ?? '');
+    expect(text(description)).toBe(evidenceGuidance);
   });
 
   it('edits a fact into a new version', async () => {

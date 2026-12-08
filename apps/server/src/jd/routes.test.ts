@@ -720,6 +720,54 @@ describe('JD import and summary', needsDatabase, () => {
     assert.equal((await summarise(uuid)).statusCode, 404);
   });
 
+  test('separates products used in the role from explicit hands-on requirements', async () => {
+    const responsibility = 'You will build inventory workflows with Azure Logic Apps.';
+    const requirement = 'Hands-on experience with Azure Logic Apps is required.';
+    const preference = 'Hands-on experience with Azure Functions is a plus.';
+    const job = await paste({
+      title: 'Integration Developer',
+      text: `Integration Developer\n\n${responsibility}\n\n${requirement}\n${preference}`,
+    });
+    answer = async () =>
+      chatCompletion(
+        JSON.stringify({
+          responsibilities: [
+            { text: 'Build workflows with Azure Logic Apps', quote: responsibility },
+          ],
+          requirements: [
+            { kind: 'must', text: 'Hands-on Azure Logic Apps experience', quote: requirement },
+            { kind: 'nice', text: 'Hands-on Azure Functions experience', quote: preference },
+          ],
+          fields: nullFields,
+        }),
+      );
+    try {
+      const res = await summarise(job.snapshot!.id);
+      assert.equal(res.statusCode, 200, res.body);
+      const prompt = deepseek.requests.at(-1)!.body.messages[0]!.content;
+      assert.match(
+        prompt,
+        /never infer prior experience from the technology used in a responsibility/i,
+      );
+      assert.match(prompt, /quote must explicitly ask for hands-on experience/i);
+
+      const saved = (await detail(job.id)).snapshot!;
+      assert.deepEqual(
+        saved.summary!.responsibilities.map((r) => [r.quote, r.quoteVerified]),
+        [[responsibility, true]],
+      );
+      assert.deepEqual(
+        saved.requirements.map((r) => [r.kind, r.quote, r.quoteVerified]),
+        [
+          ['must', requirement, true],
+          ['nice', preference, true],
+        ],
+      );
+    } finally {
+      answer = async () => chatCompletion(JSON.stringify(goodAnswer));
+    }
+  });
+
   test('records a failed call, with its cost when DeepSeek did answer', async () => {
     const job = await paste({
       createNew: true,

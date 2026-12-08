@@ -11,7 +11,7 @@ import {
 import { FormField, FormRoot, form, maxLength, required } from '@angular/forms/signals';
 import type { Fact, FactKind, FactsResponse, SaveFactCandidatesResponse } from '@jsa/shared';
 import { errorMessage } from '../sources/sources-api';
-import { FactCard } from './fact-card';
+import { FactCard, factEvidenceHint } from './fact-card';
 import { FactImport } from './fact-import';
 import { FactsApi, kindLabels } from './facts-api';
 
@@ -42,8 +42,13 @@ const kinds = Object.keys(kindLabels) as FactKind[];
         </label>
         <label>
           Text
-          <textarea rows="3" [formField]="addForm.body"></textarea>
+          <textarea
+            rows="3"
+            [formField]="addForm.body"
+            aria-describedby="new-fact-evidence"
+          ></textarea>
         </label>
+        <p class="hint" id="new-fact-evidence">{{ evidenceHint }}</p>
         @if (addForm.body().touched() && addForm.body().errors().length) {
           <p class="error" role="alert">{{ addForm.body().errors()[0].message }}</p>
         }
@@ -191,6 +196,7 @@ export class Facts {
 
   protected readonly kinds = kinds;
   protected readonly kindLabels = kindLabels;
+  protected readonly evidenceHint = factEvidenceHint;
 
   protected readonly data = httpResource<FactsResponse>(() => '/api/facts');
   protected readonly loadError = computed(() => errorMessage(this.data.error()));

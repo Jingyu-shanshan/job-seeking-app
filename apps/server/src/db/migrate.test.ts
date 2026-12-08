@@ -33,19 +33,17 @@ describe('migrations', needsDatabase, () => {
     assert.deepEqual(await migrate(db.url, quiet), []);
   });
 
-  test('adding draft language preserves existing immutable English content', async () => {
+  test('draft migrations keep immutable English content and the original template', async () => {
     const oldDb = await createTestDatabase({ migrated: false });
     const pool = new Pool({ connectionString: oldDb.url });
     try {
-      const earlier = readdirSync(migrationsDir).filter(
-        (file) => file.endsWith('.sql') && file < '1793232000000_draft-language.sql',
-      ).length;
       await runner({
         databaseUrl: oldDb.url,
         dir: migrationsDir,
         direction: 'up',
-        count: earlier,
         migrationsTable: 'pgmigrations',
+        count: 1793232000000 - 1,
+        timestamp: true,
         log: quiet,
       });
       const {
@@ -67,11 +65,18 @@ describe('migrations', needsDatabase, () => {
       const {
         rows: [restored],
       } = await pool.query(
-        `select a.language, c.body from artifact a
+        `select a.language, a.document_template_version, a.requirements_hash,
+           a.match_evidence_hash, c.body from artifact a
         join artifact_claim c on c.artifact_id = a.id where a.id = $1`,
         [old.artifact_id],
       );
-      assert.deepEqual(restored, { language: 'en', body: 'Built an invoice API.' });
+      assert.deepEqual(restored, {
+        language: 'en',
+        document_template_version: 1,
+        requirements_hash: '',
+        match_evidence_hash: '',
+        body: 'Built an invoice API.',
+      });
     } finally {
       await pool.end();
       await oldDb.drop();

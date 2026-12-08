@@ -160,6 +160,9 @@ export const JobDetailSchema = Type.Object({
   alerts: Type.Array(AlertListingSchema),
   snapshot: Type.Union([SnapshotSchema, Type.Null()]),
   earlierSnapshots: Type.Integer({ minimum: 0 }),
+  earlierDrafts: Type.Optional(
+    Type.Array(Type.Pick(DraftSummarySchema, ['id', 'kind', 'language', 'createdAt'])),
+  ),
   verdict: JobVerdictSchema,
   /** The user's criteria that are not off, checked against this job. */
   criteria: Type.Array(CriterionResultSchema),

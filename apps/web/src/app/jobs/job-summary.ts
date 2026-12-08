@@ -1,5 +1,6 @@
 import { DatePipe } from '@angular/common';
 import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import type {
   Evidence,
   JobDetail,
@@ -41,21 +42,23 @@ const evidenceLabels: Record<Outcome, string> = {
 
 @Component({
   selector: 'app-job-summary',
-  imports: [DatePipe, RequirementForm],
+  imports: [DatePipe, RequirementForm, RouterLink],
   template: `
     @let s = snapshot();
-    <h3>Responsibilities</h3>
-    @if (responsibilities().length) {
-      <ul>
-        @for (item of responsibilities(); track $index) {
-          <li>
-            {{ item.text }}
-            <span class="quote"> “{{ item.quote }}”</span>
-          </li>
-        }
-      </ul>
-    } @else {
-      <p>None found in the job text.</p>
+    @if (s.summary) {
+      <h3>Responsibilities</h3>
+      @if (responsibilities().length) {
+        <ul>
+          @for (item of responsibilities(); track $index) {
+            <li>
+              {{ item.text }}
+              <span class="quote"> “{{ item.quote }}”</span>
+            </li>
+          }
+        </ul>
+      } @else {
+        <p>None found in the job text.</p>
+      }
     }
 
     @for (group of groups(); track group.heading) {
@@ -86,12 +89,14 @@ const evidenceLabels: Record<Outcome, string> = {
                 @if (r.quote) {
                   <span class="quote"> “{{ r.quote }}”</span>
                 }
-                @if (r.evidence; as e) {
+                @let e = r.evidence;
+                @let outdated = e && changedSince(e);
+                @if (e) {
                   <div class="evidence">
-                    <span class="tag" [class.todo]="changedSince(e) || e.outcome === 'unknown'">
-                      {{ evidenceLabels[changedSince(e) ? 'unknown' : e.outcome] }}
+                    <span class="tag" [class.todo]="outdated || e.outcome === 'unknown'">
+                      {{ evidenceLabels[outdated ? 'unknown' : e.outcome] }}
                     </span>
-                    @if (changedSince(e)) {
+                    @if (outdated) {
                       <span class="tag todo"
                         >earlier evidence; this match needs updating and counts as unknown</span
                       >
@@ -110,6 +115,20 @@ const evidenceLabels: Record<Outcome, string> = {
                       </ul>
                     }
                   </div>
+                }
+                @if (r.quoteVerified && (!e || outdated || e.outcome === 'unknown')) {
+                  <p class="hint">
+                    @if (!e) {
+                      Match with your facts to look for related experience.
+                    } @else if (hasCurrentEvidence(e)) {
+                      Transferable experience appears in the current facts above.
+                    } @else {
+                      No current related facts are cited.
+                    }
+                    <a routerLink="/facts" [attr.aria-label]="'Add evidence in Facts for ' + r.text"
+                      >Add evidence in Facts</a
+                    >.
+                  </p>
                 }
                 <span class="actions">
                   @if (r.quoteVerified) {
@@ -142,8 +161,10 @@ const evidenceLabels: Record<Outcome, string> = {
             </li>
           }
         </ul>
-      } @else {
+      } @else if (s.summary) {
         <p>None found in the job text.</p>
+      } @else {
+        <p>No requirements recorded.</p>
       }
     }
 
@@ -160,43 +181,45 @@ const evidenceLabels: Record<Outcome, string> = {
       </button>
     }
 
-    <h3>Details</h3>
-    <dl>
-      @for (field of fields(); track field.key) {
-        <dt>{{ field.label }}</dt>
-        <dd>
-          @if (!field.value) {
-            Not stated in the job text.
-          } @else if (field.value.quoteVerified) {
-            {{ field.value.value }}
-            <span class="quote"> “{{ field.value.quote }}”</span>
-          } @else {
-            Unknown: the quote given for “{{ field.value.value }}” is not in the job text.
-          }
-        </dd>
-      }
-    </dl>
-
-    @if (unverifiedResponsibilities().length) {
-      <h3>Responsibilities to confirm</h3>
-      <p>Their quotes are not in the job text, so they are not part of the summary.</p>
-      <ul>
-        @for (item of unverifiedResponsibilities(); track $index) {
-          <li>
-            {{ item.text }}
-            <span class="quote"> “{{ item.quote }}”</span>
-          </li>
+    @if (s.summary; as summary) {
+      <h3>Details</h3>
+      <dl>
+        @for (field of fields(); track field.key) {
+          <dt>{{ field.label }}</dt>
+          <dd>
+            @if (!field.value) {
+              Not stated in the job text.
+            } @else if (field.value.quoteVerified) {
+              {{ field.value.value }}
+              <span class="quote"> “{{ field.value.quote }}”</span>
+            } @else {
+              Unknown: the quote given for “{{ field.value.value }}” is not in the job text.
+            }
+          </dd>
         }
-      </ul>
+      </dl>
+
+      @if (unverifiedResponsibilities().length) {
+        <h3>Responsibilities to confirm</h3>
+        <p>Their quotes are not in the job text, so they are not part of the summary.</p>
+        <ul>
+          @for (item of unverifiedResponsibilities(); track $index) {
+            <li>
+              {{ item.text }}
+              <span class="quote"> “{{ item.quote }}”</span>
+            </li>
+          }
+        </ul>
+      }
+      <p class="hint">
+        Summarised by {{ summary.model }} on {{ summary.createdAt | date: 'd MMM y' }}, about
+        {{ usd(summary.costUsd) }}.
+      </p>
     }
 
     @if (failure()) {
       <p class="error" role="alert">{{ failure() }}</p>
     }
-    <p class="hint">
-      Summarised by {{ summary().model }} on {{ summary().createdAt | date: 'd MMM y' }}, about
-      {{ cost() }}.
-    </p>
   `,
   styles: `
     ul {
@@ -261,14 +284,14 @@ export class JobSummaryView {
   protected readonly busy = computed(() => this.pageBusy() || this.saving());
   protected readonly failure = signal('');
 
-  protected readonly summary = computed(() => this.snapshot().summary!);
-  protected readonly cost = computed(() => usd(this.summary().costUsd));
+  protected readonly summary = computed(() => this.snapshot().summary);
+  protected readonly usd = usd;
 
-  protected readonly responsibilities = computed(() =>
-    this.summary().responsibilities.filter((item) => item.quoteVerified),
+  protected readonly responsibilities = computed(
+    () => this.summary()?.responsibilities.filter((item) => item.quoteVerified) ?? [],
   );
-  protected readonly unverifiedResponsibilities = computed(() =>
-    this.summary().responsibilities.filter((item) => !item.quoteVerified),
+  protected readonly unverifiedResponsibilities = computed(
+    () => this.summary()?.responsibilities.filter((item) => !item.quoteVerified) ?? [],
   );
 
   protected readonly groups = computed(() => {
@@ -296,13 +319,17 @@ export class JobSummaryView {
     (Object.keys(fieldLabels) as SummaryFieldKey[]).map((key) => ({
       key,
       label: fieldLabels[key],
-      value: this.summary().fields[key],
+      value: this.summary()?.fields[key],
     })),
   );
 
   /** A met or unmet outcome no longer counts once a fact it cites is not current. */
   protected changedSince(evidence: Evidence) {
     return !!this.snapshot().match?.outdated.length || evidence.facts.some((f) => !f.current);
+  }
+
+  protected hasCurrentEvidence(evidence: Evidence) {
+    return evidence.facts.some((fact) => fact.current);
   }
 
   protected kindLabel(requirement: Requirement) {

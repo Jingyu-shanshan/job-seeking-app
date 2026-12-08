@@ -6,12 +6,16 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Pool } from 'pg';
 import { chromium } from 'playwright-core';
+import { getDocumentProxy } from 'unpdf';
 import { buildApp } from '../apps/server/src/app.ts';
 import { createAccount } from '../apps/server/src/auth.ts';
 import { createTestDatabase } from '../apps/server/src/testing/database.ts';
 import { chatCompletion, fakeDeepSeek } from '../apps/server/src/testing/deepseek.ts';
 import { toolUrls } from '../apps/server/src/tools/provider.ts';
 import { fakeGreenhouse } from '../apps/server/src/testing/greenhouse.ts';
+import { readPdf } from '../apps/server/src/documents/pdf.ts';
+import { documentPieces } from '../apps/server/src/rules/document.ts';
+import { pdfTextProblems } from '../apps/server/src/rules/pdf.ts';
 import { resumeSystemPrompt, coverLetterSystemPrompt } from '../apps/server/src/drafts/write.ts';
 import { matchSystemPrompt } from '../apps/server/src/matching/match.ts';
 import { interviewSystemPrompt } from '../apps/server/src/interviews/routes.ts';
@@ -24,9 +28,21 @@ await mkdir(output, { recursive: true });
 const origin = 'http://127.0.0.1:33131';
 const secret = 't31-made-up-secret-at-least-32-characters';
 const account = { name: 'Sample', email: 'sample@example.test', password: 'made up test password' };
-const factText = 'Built TypeScript services with PostgreSQL.';
-const jd = 'Build TypeScript services with PostgreSQL. Full-time in Helsinki. Work in English.';
-const board = fakeGreenhouse({ example: [{ id: 7, title: 'Sample Engineer', content: jd }] });
+const jobTitle = 'Integration Developer';
+const factText =
+  'Implemented C#/.NET REST API endpoints and event handling for an Azure inventory system.';
+const letterEvidence =
+  'For an Azure inventory system, I implemented event handling and C#/.NET REST API endpoints.';
+const inventory =
+  'The Azure inventory system used Azure Event Hubs to update stock across warehouses.';
+const result = 'The Northwind Logistics team reduced stock reconciliation time by about 30%.';
+const recentRole = 'Software Developer, Northwind Logistics, 2021-03 – 2024-06';
+const earlierRole = 'Junior Developer, Example Studio, 2019-01 – 2021-02';
+const purpose = 'You will use Azure Logic Apps to maintain inventory integrations.';
+const must = 'Experience building C#/.NET REST APIs is required.';
+const preferred = 'Hands-on experience with Azure Functions is a plus.';
+const jd = `${purpose} ${must} ${preferred} Full-time in Helsinki. Work in English.`;
+const board = fakeGreenhouse({ example: [{ id: 7, title: jobTitle, content: jd }] });
 const model = fakeDeepSeek(async () => {
   const request = model.requests.at(-1).body.messages;
   const system = request[0].content;
@@ -39,21 +55,52 @@ const model = fakeDeepSeek(async () => {
     ? JSON.parse(request[1].content)
     : null;
   let answer;
+  const cited = (text, source = text) => ({
+    text,
+    facts: [sent.facts.find((fact) => fact.text === source).ref],
+  });
   if (system === resumeSystemPrompt) {
     answer = {
-      headline: null,
-      summary: [{ text: factText, facts: [sent.facts[0].ref] }],
-      experience: [],
+      headline: cited('C#/.NET integration development', factText),
+      summary: [
+        cited(
+          'Developed REST API endpoints and event handling for an Azure inventory system.',
+          factText,
+        ),
+      ],
+      experience: [
+        { title: cited(recentRole), bullets: [cited(factText), cited(result), cited(inventory)] },
+        { title: cited(earlierRole), bullets: [] },
+      ],
     };
   } else if (system === coverLetterSystemPrompt) {
-    answer = { paragraphs: [[{ about: 'me', text: factText, facts: [sent.facts[0].ref] }]] };
+    answer = {
+      paragraphs: [
+        [
+          { about: 'other', text: `I am applying for the ${jobTitle} role.` },
+          { about: 'me', ...cited(letterEvidence, factText) },
+        ],
+        [
+          { about: 'me', ...cited(inventory) },
+          {
+            about: 'job',
+            text: 'The role involves maintaining inventory integrations with Azure Logic Apps.',
+            quote: purpose,
+          },
+        ],
+        [{ about: 'other', text: 'I would be glad to discuss how I could contribute.' }],
+      ],
+    };
   } else if (system === matchSystemPrompt) {
     answer = {
-      requirements: sent.requirements.map(({ ref }) => ({
+      requirements: sent.requirements.map(({ ref, kind }) => ({
         ref,
-        outcome: 'met',
-        facts: [sent.facts[0].ref],
-        note: 'The cited fact describes the required work.',
+        outcome: kind === 'must' ? 'met' : 'unknown',
+        facts: kind === 'must' ? cited(factText).facts : cited(inventory).facts,
+        note:
+          kind === 'must'
+            ? 'The fact describes API development.'
+            : 'The inventory system shows related event-driven work. Azure Functions experience is unconfirmed.',
       })),
     };
   } else if (system === interviewSystemPrompt) {
@@ -76,13 +123,12 @@ const model = fakeDeepSeek(async () => {
     };
   } else {
     answer = {
-      responsibilities: [],
+      responsibilities: [
+        { text: 'Maintain inventory integrations with Azure Logic Apps.', quote: purpose },
+      ],
       requirements: [
-        {
-          kind: 'must',
-          text: 'TypeScript services with PostgreSQL',
-          quote: 'TypeScript services with PostgreSQL',
-        },
+        { kind: 'must', text: 'Experience building C#/.NET REST APIs', quote: must },
+        { kind: 'nice', text: 'Hands-on experience with Azure Functions', quote: preferred },
       ],
       fields: {},
     };
@@ -194,6 +240,19 @@ try {
     .getByText('Usable in materials: yes · Allowed for DeepSeek: yes', { exact: true })
     .waitFor();
   check('New fact defaults off; confirmation and independent permissions through the UI');
+  for (const [kind, body] of [
+    ['project', inventory],
+    ['experience', result],
+    ['experience', recentRole],
+    ['experience', earlierRole],
+  ]) {
+    const added = await api('POST', '/api/facts', { kind, body });
+    await api('PATCH', `/api/fact-versions/${added.current.id}`, {
+      status: 'confirmed',
+      maySendToModel: true,
+      mayUseInMaterials: true,
+    });
+  }
 
   await go('/profile');
   await page.getByLabel('Name', { exact: true }).fill('Sample Person');
@@ -212,9 +271,18 @@ try {
   await action('Save the text', `/api/jobs/${job.id}/text`);
   const detail = await api('GET', '/api/jobs/' + job.id);
   const snapshot = detail.snapshot.id;
-  await action('Summarise with DeepSeek', `/api/snapshots/${snapshot}/summary`);
-  await action('Match with my facts', `/api/snapshots/${snapshot}/match`);
-  check('Original JD pasted into discovered job; real summary/match APIs with fake provider');
+  const summarised = await action('Summarise with DeepSeek', `/api/snapshots/${snapshot}/summary`);
+  assert.equal(summarised.snapshot.summary.responsibilities[0].quote, purpose);
+  assert.deepEqual(
+    summarised.snapshot.requirements.map((requirement) => requirement.kind),
+    ['must', 'nice'],
+  );
+  const matched = await action('Match with my facts', `/api/snapshots/${snapshot}/match`);
+  assert.equal(matched.snapshot.requirements[1].evidence.outcome, 'unknown');
+  await page.getByText('Transferable experience appears in the current facts above.').waitFor();
+  check(
+    'Integration Developer JD distinguishes Logic Apps duties from explicit hands-on requirements',
+  );
 
   const drafts = [];
   for (const [kind, name] of [
@@ -225,7 +293,20 @@ try {
     drafts.push(draft.id);
     await go('/drafts/' + draft.id);
     await page.locator('app-statement-review').first().waitFor();
-    assert((await page.locator('app-statement-review').first().innerText()).includes(factText));
+    const included = draft.statements.filter((statement) => statement.inDocument);
+    if (kind === 'resume') {
+      assert.match(included.find((s) => s.section === 'summary').text, /Azure inventory system/);
+      assert.deepEqual(
+        included.filter((s) => s.line === 'title').map((s) => s.text),
+        [recentRole, earlierRole],
+      );
+      assert.match(included.find((s) => s.text === result).text, /team .*about 30%/);
+    } else {
+      assert.deepEqual(
+        included.filter((s) => s.block === 0).map((s) => s.text),
+        [`I am applying for the ${jobTitle} role.`, letterEvidence],
+      );
+    }
     await page
       .getByRole('link', { name: 'See the finished document and save its PDF', exact: true })
       .click();
@@ -235,6 +316,11 @@ try {
       preferCSSPageSize: true,
       displayHeaderFooter: true,
     });
+    const printed = await readPdf(pdf);
+    assert(printed.ok, printed.reason);
+    assert(printed.pages.length <= (kind === 'resume' ? 2 : 1));
+    const firstPage = printed.pages[0].items.map((item) => item.text).join(' ');
+    assert.match(firstPage, /Azure\s+inventory\s+system/);
     const saved = page.waitForResponse(
       (r) => r.url().endsWith('/pdfs') && r.request().method() === 'POST',
     );
@@ -247,9 +333,7 @@ try {
     await page.getByText('Current PDF', { exact: true }).waitFor();
     await go('/jobs/' + job.id);
   }
-  check(
-    'Both drafts cite facts; Chrome A4 PDFs pass the real server text/bounds check and become current',
-  );
+  check('Integration evidence leads both documents; the A4 PDFs pass text and bounds checks');
 
   await action('Read the application form', `/api/jobs/${job.id}/form`);
   for (const [key, answer] of [
@@ -323,7 +407,7 @@ try {
   );
 
   await go('/applications/' + application.id);
-  await page.getByRole('heading', { name: /Sample Engineer/ }).waitFor();
+  await page.getByRole('heading', { name: new RegExp(jobTitle) }).waitFor();
   const record = await api('GET', '/api/applications/' + application.id);
   for (const file of record.files) {
     const bytes = await (
@@ -582,6 +666,130 @@ try {
   assert.equal(await touchPage.locator('.nav-menu').evaluate((el) => el.open), false);
   await touch.close();
   check('Synthesized mobile touch opens Menu, navigates and closes it');
+
+  const documentUrl = `/api/drafts/${drafts[0]}/document`;
+  const printDocument = await api('GET', documentUrl);
+  const showDocument = async (overrides) => {
+    await page.route(
+      origin + documentUrl,
+      (route) => route.fulfill({ json: { ...printDocument, ...overrides } }),
+      { times: 1 },
+    );
+    await go(`/drafts/${drafts[0]}/document`);
+    await page.locator('app-document-sheet').waitFor();
+  };
+  const projectTitle = 'Azure inventory integration';
+  const projectBullets = [
+    'Built the C# REST API for inventory updates.',
+    'Implemented event processing for stock changes.',
+    'Verified the delivery with an end-to-end integration test.',
+    'Documented recovery for delayed messages.',
+  ];
+  for (const lines of [31, 33, 35, 37]) {
+    const blocks = [
+      { type: 'name', text: 'Sample Person' },
+      { type: 'headline', text: 'Integration Developer' },
+      { type: 'heading', text: 'Experience' },
+      {
+        type: 'bullets',
+        items: Array.from({ length: lines }, (_, i) => `Maintained inventory interface ${i + 1}.`),
+      },
+      { type: 'heading', text: 'Projects' },
+      { type: 'entry', text: projectTitle },
+      { type: 'bullets', items: projectBullets },
+    ];
+    await showDocument({ blocks });
+    const printed = await readPdf(await page.pdf({ preferCSSPageSize: true }));
+    assert(printed.ok);
+    assert(printed.pages.length <= 2);
+    assert(
+      printed.pages.every(
+        ({ width, height }) => Math.abs(width - 595.3) < 1 && Math.abs(height - 841.9) < 1,
+      ),
+    );
+    assert.deepEqual(pdfTextProblems(documentPieces(blocks), printed.pages), []);
+    const projectPage = printed.pages
+      .map((p) => p.items.map(({ text, eol }) => text + (eol ? '\n' : '')).join(''))
+      .find((text) => text.includes(projectTitle));
+    assert(projectPage, 'Printed project title is present');
+    for (const bullet of projectBullets) {
+      assert(
+        projectPage.includes(bullet),
+        `Short project split after ${lines} prior lines: ${bullet}`,
+      );
+    }
+  }
+  check('Short projects print intact near A4 page breaks, with the original text and order');
+
+  const longProject = Array.from(
+    { length: 20 },
+    (_, i) =>
+      `Delivery ${i + 1}: Verified recovery from a temporary interruption in the inventory sync. ` +
+      'Documented how the support team can trace the affected requests, reconcile stock changes, ' +
+      'and confirm that scheduled reconciliations complete after the service recovers.',
+  );
+  const longProjectBlocks = [
+    { type: 'entry', text: projectTitle },
+    { type: 'bullets', items: longProject },
+  ];
+  await showDocument({ blocks: longProjectBlocks });
+  const longPdf = await readPdf(await page.pdf({ preferCSSPageSize: true }));
+  assert(longPdf.ok && longPdf.pages.length > 1, 'A long project can flow onto the next page');
+  assert.deepEqual(pdfTextProblems(documentPieces(longProjectBlocks), longPdf.pages), []);
+  const pageText = longPdf.pages.map((p) =>
+    p.items
+      .map(({ text }) => text)
+      .join('')
+      .replace(/\s/g, ''),
+  );
+  assert(
+    longProject.every((bullet) =>
+      pageText.some((text) => text.includes(bullet.replace(/\s/g, ''))),
+    ),
+  );
+  check('A long project can flow across pages while each bullet stays intact');
+
+  const contacts = [
+    { text: 'example.com/averylongportfolioforintegration', href: 'https://example.com/portfolio' },
+    { text: 'developer.example/integration-specialist', href: 'https://developer.example/cv' },
+    { text: 'GitHub', href: 'https://github.com/sample-integration' },
+    { text: 'LinkedIn', href: 'https://www.linkedin.com/in/sample-integration/' },
+  ];
+  await page.setViewportSize({ width: 360, height: 900 });
+  await showDocument({ blocks: [{ type: 'contact', items: contacts }] });
+  const renderedContacts = page.locator('app-document-sheet .contact a');
+  const linesPerContact = await renderedContacts.evaluateAll((links) =>
+    links.map((link) => link.getClientRects().length),
+  );
+  assert.deepEqual(linesPerContact, [1, 1, 1, 1], 'Contact text wraps between items');
+  const linkedPdf = await getDocumentProxy(
+    new Uint8Array(await page.pdf({ preferCSSPageSize: true })),
+  );
+  try {
+    const annotations = await (await linkedPdf.getPage(1)).getAnnotations();
+    assert.deepEqual(
+      annotations.map(({ url }) => url).sort(),
+      contacts.map(({ href }) => href).sort(),
+    );
+  } finally {
+    await linkedPdf.loadingTask.destroy();
+  }
+  check('Contact links wrap between items and the Chrome PDF retains their original URLs');
+
+  for (const [language, heading, body] of [
+    ['zh', '项目经历', '开发库存集成服务并验证事件处理。'],
+    ['fi', 'Projektit', 'Kehitin varastointegraation ja testasin tapahtumien käsittelyn.'],
+  ]) {
+    const blocks = [
+      { type: 'heading', text: heading },
+      { type: 'bullets', items: [body] },
+    ];
+    await showDocument({ blocks, language });
+    const printed = await readPdf(await page.pdf({ preferCSSPageSize: true }));
+    assert(printed.ok);
+    assert.deepEqual(pdfTextProblems([heading, body], printed.pages), [], `${language} PDF text`);
+  }
+  check('Chinese and Finnish Chrome PDFs pass the same readable text and bounds checks');
   assert.deepEqual(errors, []);
   await writeFile(
     `${output}/workflow-results.json`,

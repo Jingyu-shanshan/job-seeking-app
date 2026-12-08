@@ -117,19 +117,34 @@ export function checkDraftAnswer(
   return statements;
 }
 
+export interface DraftInputHashes {
+  requirementsHash: string;
+  matchEvidenceHash: string;
+}
+
 /** Why a draft is out of date; empty when writing again would send the same request. */
 export function draftOutdated({
   sentFacts,
   citableFacts,
+  writtenInputs,
+  currentInputs,
   newerText,
 }: {
   sentFacts: Iterable<string>;
   citableFacts: Iterable<string>;
+  writtenInputs: DraftInputHashes;
+  currentInputs: DraftInputHashes;
   newerText: boolean;
 }): string[] {
   const reasons: string[] = [];
   if (!sameSet(sentFacts, citableFacts)) {
     reasons.push('The facts that may be used in drafts have changed since.');
+  }
+  if (writtenInputs.requirementsHash !== currentInputs.requirementsHash) {
+    reasons.push('The verified job requirements available for this draft have changed.');
+  }
+  if (writtenInputs.matchEvidenceHash !== currentInputs.matchEvidenceHash) {
+    reasons.push('The matching evidence available for this draft has changed.');
   }
   if (newerText) reasons.push('The app has a newer text of this job.');
   return reasons;

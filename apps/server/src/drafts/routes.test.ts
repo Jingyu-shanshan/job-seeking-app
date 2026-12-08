@@ -41,6 +41,8 @@ const facts = {
 interface SentDraft {
   job: { title: string; company: string | null; text: string };
   facts: { ref: string; category: string; text: string }[];
+  requirements: { ref: string; kind: 'must' | 'nice'; text: string; quote: string }[];
+  matchEvidence: { requirement: string; facts: string[] }[];
 }
 
 type Write = (sent: SentDraft) => unknown;
@@ -180,6 +182,19 @@ describe('drafts', needsDatabase, () => {
 
   const draft = (snapshotId: string, kind = 'resume', on = app) =>
     call({ method: 'POST', url: `/api/snapshots/${snapshotId}/drafts`, payload: { kind } }, on);
+
+  async function requirement(snapshotId: string, text: string, quote: string, kind = 'must') {
+    const res = await call({
+      method: 'POST',
+      url: `/api/snapshots/${snapshotId}/requirements`,
+      payload: { text, quote, kind },
+    });
+    assert.equal(res.statusCode, 201, res.body);
+    return res.json<JobDetail>().snapshot!.requirements.find((r) => r.text === text)!;
+  }
+
+  const sentDraft = (): SentDraft =>
+    JSON.parse(deepseek.requests.at(-1)!.body.messages[1]!.content);
 
   const read = async (id: string) => {
     const res = await call({ method: 'GET', url: `/api/drafts/${id}` });
@@ -567,6 +582,311 @@ describe('drafts', needsDatabase, () => {
       assert.equal(res.statusCode, 400, res.body);
     }
     assert.equal(deepseek.requests.length, before);
+  });
+
+  test('the resume request models relevant integration evidence and preserves the team attribution', async () => {
+    const fresh = (await paste()).snapshot!.id;
+    const res = await draft(fresh);
+    assert.equal(res.statusCode, 201, res.body);
+    const system = deepseek.requests.at(-1)!.body.messages[0]!.content;
+    const example = JSON.parse(system.slice(system.indexOf('\n{') + 1, system.indexOf('\nRules:')));
+    assert.match(example.headline.text, /\.NET integration/i);
+    assert.match(example.summary[0].text, /Azure inventory system/);
+    assert.deepEqual(
+      example.experience.map((entry: { title: { text: string } }) => entry.title.text),
+      [
+        'Software Developer, Northwind Logistics, 2021-03 – 2024-06',
+        'Junior Developer, Example Studio, 2019-01 – 2021-02',
+      ],
+    );
+    assert.match(example.experience[0].bullets[0].text, /^Implemented.*event handling/);
+    assert.match(example.experience[0].bullets[1].text, /team.*about 30%/);
+    assert.match(system, /two A4 pages/i);
+  });
+
+  test('the cover letter request opens with the candidate’s integration work', async () => {
+    const fresh = (await paste()).snapshot!.id;
+    const res = await draft(fresh, 'cover_letter');
+    assert.equal(res.statusCode, 201, res.body);
+    const system = deepseek.requests.at(-1)!.body.messages[0]!.content;
+    const example = JSON.parse(system.slice(system.indexOf('\n{') + 1, system.indexOf('\nRules:')));
+    assert.match(example.paragraphs[0][0].text, /applying for the Integration Developer role/);
+    assert.deepEqual(
+      example.paragraphs[0].map((sentence: { about: string }) => sentence.about),
+      ['other', 'me'],
+    );
+    assert.match(example.paragraphs[0][1].text, /Azure inventory system/);
+    assert.ok(example.paragraphs[1].some((sentence: { quote?: string }) => sentence.quote));
+    assert.match(system, /one A4 page/i);
+  });
+
+  test('both drafts send only live verified requirements without asking for a match', async () => {
+    const fresh = (await paste()).snapshot!.id;
+    const removed = await requirement(fresh, 'Language requirement', 'We work in English');
+    const removedReply = await call({ method: 'DELETE', url: `/api/requirements/${removed.id}` });
+    assert.equal(removedReply.statusCode, 200, removedReply.body);
+    await requirement(fresh, 'Logic Apps', 'Logic Apps experience is required');
+    await requirement(fresh, 'Go experience', '3+ years of Go');
+    await requirement(fresh, 'Kubernetes experience', 'Kubernetes in production', 'nice');
+
+    const before = deepseek.requests.length;
+    for (const kind of ['resume', 'cover_letter']) {
+      const res = await draft(fresh, kind);
+      assert.equal(res.statusCode, 201, res.body);
+      const sent = sentDraft();
+      assert.deepEqual(sent.requirements, [
+        { ref: 'R1', kind: 'must', text: 'Go experience', quote: '3+ years of Go' },
+        {
+          ref: 'R2',
+          kind: 'nice',
+          text: 'Kubernetes experience',
+          quote: 'Kubernetes in production',
+        },
+      ]);
+      assert.deepEqual(sent.matchEvidence, []);
+    }
+    assert.equal(deepseek.requests.length, before + 2);
+  });
+
+  test('drafts send current, permitted match references while stale matches fall back to requirements', async () => {
+    const fresh = (await paste()).snapshot!.id;
+    await requirement(fresh, 'Go experience', '3+ years of Go');
+    await requirement(fresh, 'Kubernetes experience', 'Kubernetes in production', 'nice');
+    const modelOnly = await addFact('skill', 'Watched a private training video.', {
+      status: 'confirmed',
+      maySendToModel: true,
+      mayUseInMaterials: false,
+    });
+    answer = async () => {
+      const sent = sentDraft();
+      return chatCompletion(
+        JSON.stringify({
+          requirements: [
+            {
+              ref: 'R1',
+              outcome: 'unknown',
+              facts: [ref(sent, 'private training'), ref(sent, 'Kafka')],
+              note: 'Private match-note sentinel',
+            },
+            {
+              ref: 'R2',
+              outcome: 'unknown',
+              facts: [ref(sent, 'private training')],
+              note: 'Private match-note sentinel',
+            },
+          ],
+        }),
+      );
+    };
+    const match = await call({ method: 'POST', url: `/api/snapshots/${fresh}/match` });
+    assert.equal(match.statusCode, 200, match.body);
+    assert.deepEqual(match.json<JobDetail>().snapshot!.match!.outdated, []);
+    answer = normally;
+
+    const first = await draft(fresh);
+    assert.equal(first.statusCode, 201, first.body);
+    const sent = sentDraft();
+    assert.deepEqual(sent.matchEvidence, [{ requirement: 'R1', facts: [ref(sent, 'Kafka')] }]);
+    assert.ok(!JSON.stringify(sent).includes('Private match-note sentinel'));
+    assert.ok(!JSON.stringify(sent).includes('private training'));
+    assert.ok(!JSON.stringify(sent).includes('outcome'));
+
+    const revoked = await call({
+      method: 'PATCH',
+      url: `/api/fact-versions/${modelOnly.current.id}`,
+      payload: { maySendToModel: false },
+    });
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.ok((await detail(first.json<Draft>().jobId)).snapshot!.match!.outdated.length);
+    const fallback = await draft(fresh, 'cover_letter');
+    assert.equal(fallback.statusCode, 201, fallback.body);
+    assert.deepEqual(sentDraft().requirements, sent.requirements);
+    assert.deepEqual(sentDraft().matchEvidence, []);
+    assert.deepEqual(sentDraft().facts, sent.facts);
+  });
+
+  test('only verified requirement changes open an explicit rewrite, with safe retry and the old edit kept', async () => {
+    const fresh = await paste();
+    const snapshot = fresh.snapshot!.id;
+    const original = (await draft(snapshot)).json<Draft>();
+    const statement = original.statements[0]!;
+    const edited = await call({
+      method: 'PUT',
+      url: `/api/drafts/${original.id}/statements/${statement.id}`,
+      payload: { text: statement.text, included: false },
+    });
+    assert.equal(edited.statusCode, 200, edited.body);
+    await requirement(snapshot, 'Logic Apps', 'Logic Apps experience is required');
+    assert.deepEqual((await read(original.id)).outdated, []);
+    assert.equal((await draft(snapshot)).statusCode, 409);
+
+    await requirement(snapshot, 'Go experience', '3+ years of Go');
+    const reasons = ['The verified job requirements available for this draft have changed.'];
+    assert.deepEqual((await read(original.id)).outdated, reasons);
+    assert.deepEqual((await detail(fresh.id)).snapshot!.drafts[0]!.outdated, reasons);
+
+    const before = deepseek.requests.length;
+    let release!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => (release = resolve));
+    answer = () => pending;
+    const first = draft(snapshot);
+    try {
+      while (deepseek.requests.length === before) await new Promise((r) => setTimeout(r, 10));
+      assert.equal((await draft(snapshot)).statusCode, 409);
+      assert.equal(deepseek.requests.length, before + 1);
+    } finally {
+      release(new Response('Temporarily unavailable', { status: 503 }));
+    }
+    assert.equal((await first).statusCode, 502);
+    answer = normally;
+    const retry = await draft(snapshot);
+    assert.equal(retry.statusCode, 201, retry.body);
+    assert.notEqual(retry.json<Draft>().id, original.id);
+    assert.deepEqual(retry.json<Draft>().outdated, []);
+    assert.equal((await draft(snapshot)).statusCode, 409);
+    assert.equal(deepseek.requests.length, before + 2);
+    assert.equal((await read(original.id)).statements[0]!.included, false);
+  });
+
+  test('match references independently trigger a rewrite and material consent is checked on older drafts', async () => {
+    const fresh = await paste();
+    const snapshot = fresh.snapshot!.id;
+    const candidate = await addFact(
+      'experience',
+      'Built the REST API for an Azure inventory system.',
+    );
+    const modelOnly = await addFact('skill', 'Watched a private Go tutorial.', {
+      status: 'confirmed',
+      maySendToModel: true,
+      mayUseInMaterials: false,
+    });
+    write.resume = (sent) => ({
+      headline: null,
+      summary: [{ text: candidate.current.body, facts: [ref(sent, 'Azure inventory')] }],
+    });
+    await requirement(snapshot, 'Go experience', '3+ years of Go');
+    const initial = await draft(snapshot);
+    assert.equal(initial.statusCode, 201, initial.body);
+    const original = initial.json<Draft>();
+    assert.equal(original.statements[0]!.inDocument, true);
+
+    answer = async () =>
+      chatCompletion(
+        JSON.stringify({
+          requirements: [
+            {
+              ref: 'R1',
+              outcome: 'unknown',
+              facts: [ref(sentDraft(), 'Azure inventory')],
+              note: 'Shows transferable API experience.',
+            },
+          ],
+        }),
+      );
+    const matched = await call({ method: 'POST', url: `/api/snapshots/${snapshot}/match` });
+    assert.equal(matched.statusCode, 200, matched.body);
+    answer = normally;
+    const reasons = ['The matching evidence available for this draft has changed.'];
+    assert.deepEqual(matched.json<JobDetail>().snapshot!.drafts[0]!.outdated, reasons);
+    assert.deepEqual((await read(original.id)).outdated, reasons);
+    const created = await draft(snapshot);
+    assert.equal(created.statusCode, 201, created.body);
+    const rewritten = created.json<Draft>();
+    assert.deepEqual(rewritten.outdated, []);
+    assert.deepEqual(sentDraft().matchEvidence, [
+      { requirement: 'R1', facts: [ref(sentDraft(), 'Azure inventory')] },
+    ]);
+
+    const stale = await call({
+      method: 'PATCH',
+      url: `/api/fact-versions/${modelOnly.current.id}`,
+      payload: { maySendToModel: false },
+    });
+    assert.equal(stale.statusCode, 200, stale.body);
+    assert.deepEqual((await read(rewritten.id)).outdated, reasons);
+
+    const revoked = await call({
+      method: 'PATCH',
+      url: `/api/fact-versions/${candidate.current.id}`,
+      payload: { mayUseInMaterials: false },
+    });
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    const old = await read(rewritten.id);
+    assert.equal(old.statements[0]!.inDocument, false);
+    assert.equal(old.statements[0]!.facts[0]!.current, false);
+    const afterRevocation = await draft(snapshot, 'cover_letter');
+    assert.equal(afterRevocation.statusCode, 201, afterRevocation.body);
+    assert.ok(!JSON.stringify(sentDraft()).includes('Azure inventory'));
+    assert.deepEqual(sentDraft().matchEvidence, []);
+  });
+
+  test('the job lists drafts from before a rewrite or a new snapshot', async () => {
+    const fresh = await paste();
+    const snapshot = fresh.snapshot!.id;
+    const first = await draft(snapshot);
+    assert.equal(first.statusCode, 201, first.body);
+    const original = first.json<Draft>();
+    await requirement(snapshot, 'Go experience', '3+ years of Go');
+    const next = await draft(snapshot);
+    assert.equal(next.statusCode, 201, next.body);
+    const rewritten = next.json<Draft>();
+    const opened = await detail(fresh.id);
+    assert.deepEqual(opened.earlierDrafts, [
+      {
+        id: original.id,
+        kind: 'resume',
+        language: 'en',
+        createdAt: original.createdAt,
+      },
+    ]);
+    assert.deepEqual(
+      opened.snapshot!.drafts.map((d) => d.id),
+      [rewritten.id],
+    );
+
+    const updated = await call({
+      method: 'POST',
+      url: `/api/jobs/${fresh.id}/text`,
+      payload: { text: `${jobText}\nA new snapshot for the same job.` },
+    });
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.deepEqual(
+      updated.json<JobDetail>().earlierDrafts?.map((d) => d.id),
+      [rewritten.id, original.id],
+    );
+  });
+
+  test('consent withdrawn while preparing the draft is respected before dispatch', async () => {
+    const snapshot = (await paste()).snapshot!.id;
+    const candidate = await addFact('experience', 'Reconciled stock in the Helsinki warehouse.');
+    const locked = await pool.connect();
+    await locked.query('begin');
+    await locked.query('lock table job_requirement in access exclusive mode');
+    const pending = draft(snapshot);
+    try {
+      let blocked = false;
+      for (let attempt = 0; attempt < 100 && !blocked; attempt++) {
+        const { rows } = await pool.query<{ blocked: boolean }>(
+          `select exists(select 1 from pg_stat_activity where datname = current_database()
+           and wait_event_type = 'Lock' and query like '%from job_requirement%') as blocked`,
+        );
+        blocked = rows[0]!.blocked;
+        if (!blocked) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(blocked, true, 'the draft is waiting on its requirement query');
+      const revoked = await call({
+        method: 'PATCH',
+        url: `/api/fact-versions/${candidate.current.id}`,
+        payload: { maySendToModel: false },
+      });
+      assert.equal(revoked.statusCode, 200, revoked.body);
+    } finally {
+      await locked.query('rollback');
+      locked.release();
+    }
+    const written = await pending;
+    assert.equal(written.statusCode, 201, written.body);
+    assert.ok(!JSON.stringify(sentDraft()).includes('Reconciled stock'));
   });
 
   test('serializes different languages of the same document kind', async () => {
