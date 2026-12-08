@@ -585,7 +585,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('the resume request models relevant integration evidence and preserves the team attribution', async () => {
-    const fresh = (await paste()).snapshot!.id;
+    const fresh = (await paste(true)).snapshot!.id;
     const res = await draft(fresh);
     assert.equal(res.statusCode, 201, res.body);
     const system = deepseek.requests.at(-1)!.body.messages[0]!.content;
@@ -605,7 +605,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('the cover letter request opens with the candidate’s integration work', async () => {
-    const fresh = (await paste()).snapshot!.id;
+    const fresh = (await paste(true)).snapshot!.id;
     const res = await draft(fresh, 'cover_letter');
     assert.equal(res.statusCode, 201, res.body);
     const system = deepseek.requests.at(-1)!.body.messages[0]!.content;
@@ -621,7 +621,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('both drafts send only live verified requirements without asking for a match', async () => {
-    const fresh = (await paste()).snapshot!.id;
+    const fresh = (await paste(true)).snapshot!.id;
     const removed = await requirement(fresh, 'Language requirement', 'We work in English');
     const removedReply = await call({ method: 'DELETE', url: `/api/requirements/${removed.id}` });
     assert.equal(removedReply.statusCode, 200, removedReply.body);
@@ -649,7 +649,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('drafts send current, permitted match references while stale matches fall back to requirements', async () => {
-    const fresh = (await paste()).snapshot!.id;
+    const fresh = (await paste(true)).snapshot!.id;
     await requirement(fresh, 'Go experience', '3+ years of Go');
     await requirement(fresh, 'Kubernetes experience', 'Kubernetes in production', 'nice');
     const modelOnly = await addFact('skill', 'Watched a private training video.', {
@@ -706,7 +706,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('only verified requirement changes open an explicit rewrite, with safe retry and the old edit kept', async () => {
-    const fresh = await paste();
+    const fresh = await paste(true);
     const snapshot = fresh.snapshot!.id;
     const original = (await draft(snapshot)).json<Draft>();
     const statement = original.statements[0]!;
@@ -749,7 +749,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('match references independently trigger a rewrite and material consent is checked on older drafts', async () => {
-    const fresh = await paste();
+    const fresh = await paste(true);
     const snapshot = fresh.snapshot!.id;
     const candidate = await addFact(
       'experience',
@@ -821,7 +821,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('the job lists drafts from before a rewrite or a new snapshot', async () => {
-    const fresh = await paste();
+    const fresh = await paste(true);
     const snapshot = fresh.snapshot!.id;
     const first = await draft(snapshot);
     assert.equal(first.statusCode, 201, first.body);
@@ -857,7 +857,7 @@ describe('drafts', needsDatabase, () => {
   });
 
   test('consent withdrawn while preparing the draft is respected before dispatch', async () => {
-    const snapshot = (await paste()).snapshot!.id;
+    const snapshot = (await paste(true)).snapshot!.id;
     const candidate = await addFact('experience', 'Reconciled stock in the Helsinki warehouse.');
     const locked = await pool.connect();
     await locked.query('begin');

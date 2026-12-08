@@ -726,6 +726,7 @@ describe('JD import and summary', needsDatabase, () => {
     const preference = 'Hands-on experience with Azure Functions is a plus.';
     const job = await paste({
       title: 'Integration Developer',
+      createNew: true,
       text: `Integration Developer\n\n${responsibility}\n\n${requirement}\n${preference}`,
     });
     answer = async () =>

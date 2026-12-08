@@ -607,7 +607,7 @@ describe('criteria and evidence matching', needsDatabase, () => {
     const job = await paste(
       'Integration Developer',
       'Helsinki, Finland',
-      false,
+      true,
       [responsibility, ...requirements.map((r) => r.quote)].join('\n'),
     );
     answer = async () =>
@@ -684,7 +684,7 @@ describe('criteria and evidence matching', needsDatabase, () => {
   });
 
   test('matches only active requirements whose verified quotes still occur in the snapshot', async () => {
-    const job = await summarise(await paste('Integration Lead'));
+    const job = await summarise(await paste('Integration Lead', 'Helsinki, Finland', true));
     const removed = job.snapshot!.requirements.find((r) => r.kind === 'nice')!;
     await pool.query(
       `insert into job_requirement (job_snapshot_id, body, quote, quote_verified, kind, origin)
