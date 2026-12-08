@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       # Data-layer tests need a real PostgreSQL; each test file creates its own database here.
       postgres:
