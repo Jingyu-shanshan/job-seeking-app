@@ -134,6 +134,33 @@ test('a cover letter: the app writes the greeting and the sign-off', () => {
   ]);
 });
 
+test('the compact template labels LinkedIn and GitHub while retaining the original URLs', () => {
+  const links = [
+    'https://fi.linkedin.com/in/sample/?source=profile',
+    'https://github.com/sample',
+    'https://github.com.example.com/sample',
+  ];
+  const draft = { kind: 'resume', language: 'en', statements: [] } satisfies Parameters<
+    typeof documentBlocks
+  >[0];
+  const details = { name: '', email: '', phone: '', location: '', links };
+  assert.deepEqual(documentBlocks(draft, details, 2), [
+    {
+      type: 'contact',
+      items: [
+        { text: 'LinkedIn', href: links[0] },
+        { text: 'GitHub', href: links[1] },
+        { text: 'github.com.example.com/sample', href: links[2] },
+      ],
+    },
+  ]);
+  assert.deepEqual(documentPieces(documentBlocks(draft, details, 1)), [
+    'fi.linkedin.com/in/sample/?source=profile',
+    'github.com/sample',
+    'github.com.example.com/sample',
+  ]);
+});
+
 test('only the details the user filled in appear', () => {
   const bare = { name: '', email: '', phone: '', location: '', links: [] };
   const letter = {

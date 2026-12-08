@@ -20,12 +20,21 @@ const fieldDescriptions: Record<SummaryFieldKey, string> = {
 const example = {
   responsibilities: [
     { text: 'Build and run the payment APIs', quote: 'You will build and run our payment APIs.' },
+    {
+      text: 'Build inventory workflows with Azure Logic Apps',
+      quote: 'You will use Azure Logic Apps to build inventory workflows.',
+    },
   ],
   requirements: [
     {
       kind: 'must',
       text: 'At least 3 years of backend development',
       quote: '3+ years of backend development experience',
+    },
+    {
+      kind: 'must',
+      text: 'Hands-on Azure Logic Apps experience',
+      quote: 'Hands-on experience with Azure Logic Apps is required.',
     },
     { kind: 'nice', text: 'Kubernetes', quote: 'Experience with Kubernetes is a plus.' },
   ],
@@ -46,8 +55,8 @@ ${JSON.stringify(example, null, 2)}
 
 Rules:
 1. Every "quote" is copied character for character from the JD: one continuous passage, not shortened, not translated, without "..." and without added words. Use the shortest passage that supports the item, usually one sentence or one bullet.
-2. "responsibilities": what the person will do in the job.
-3. "requirements": what the JD asks of the candidate, such as skills, experience, education, languages, certificates or a work permit. One item per requirement. "kind" is "nice" only when the JD marks the requirement as optional (for example "nice to have", "a plus", "bonus", "preferred"); otherwise it is "must".
+2. "responsibilities": what the person will do in the job, including products they will use after joining. Never infer prior experience from the technology used in a responsibility.
+3. "requirements": what the JD asks of the candidate, such as skills, experience, education, languages, certificates or a work permit. A product can appear in both lists when the JD supports both. To call it a hands-on requirement, the quote must explicitly ask for hands-on experience or describe the prior practical use expected with that product. Preserve weaker wording such as familiarity. One item per requirement. "kind" is "nice" only when the JD marks the requirement as optional (for example "nice to have", "a plus", "bonus", "preferred"); otherwise it is "must".
 4. "fields" has exactly these keys. Give {"value": ..., "quote": ...} only when the JD states it; otherwise null. Never infer: a JD written in English does not state that the working language is English, and an office mentioned in passing does not state where the job is.
 ${summaryFieldKeys.map((key) => `   - "${key}": ${fieldDescriptions[key]}`).join('\n')}
 5. "text" and "value" are short, in English, and say only what their quote says. Add nothing that is not in the JD.`;

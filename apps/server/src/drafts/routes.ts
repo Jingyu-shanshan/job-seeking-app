@@ -26,7 +26,7 @@ export const draftRoutes: FastifyPluginAsyncTypebox<DraftRoutesOptions> = async 
   const writing = new Set<string>();
 
   // One DeepSeek request per click, for a job the user picked; refused while one runs for the same
-  // text and kind, and when the latest draft of that kind already used the same facts.
+  // text and kind, and when the latest draft of that kind already used the same inputs.
   app.post(
     '/snapshots/:id/drafts',
     {

@@ -313,10 +313,12 @@ describe('JobDetailPage', () => {
 
     expect(listUnder('Responsibilities')).toEqual(['Build APIs “You will build APIs.”']);
     expect(listUnder('Must have')).toEqual([
-      'Python “5+ years of Python” Show in the job text Correct Remove',
+      expect.stringMatching(/^Python “5\+ years of Python”.*Show in the job text Correct Remove$/),
     ]);
     expect(listUnder('Nice to have')).toEqual([
-      'Go added by you “Go is a plus” Show in the job text Correct Remove',
+      expect.stringMatching(
+        /^Go added by you “Go is a plus”.*Show in the job text Correct Remove$/,
+      ),
     ]);
     expect(listUnder('Requirements to confirm')).toEqual([
       'Must have A degree “A degree” Correct Remove',
@@ -385,7 +387,7 @@ describe('JobDetailPage', () => {
     );
     await settle();
     expect(listUnder('Must have')).toEqual([
-      'Python 3 added by you “5+ years of Python” Show in the job text Correct Remove',
+      expect.stringMatching(/^Python 3 added by you “5\+ years of Python”/),
     ]);
 
     button('Remove')!.click();
@@ -418,7 +420,7 @@ describe('JobDetailPage', () => {
     http.expectOne('/api/model-usage').flush(usage);
     await settle();
     expect(listUnder('Must have')).toEqual([
-      'Python “5+ years of Python” Show in the job text Correct Remove',
+      expect.stringMatching(/^Python “5\+ years of Python”/),
     ]);
   });
 
@@ -735,6 +737,8 @@ describe('JobDetailPage', () => {
       'Not shown by your facts earlier evidence; this match needs updating and counts as unknown',
     );
     expect(listUnder('Must have')[0]).toContain('(fact version 2, not current)');
+    expect(listUnder('Must have')[0]).toContain('No current related facts are cited.');
+    expect(listUnder('Must have')[0]).not.toContain('Transferable experience');
     expect(text(page().querySelector('.next-step'))).toContain('Update the evidence match');
     expect(listUnder('Must have')[0]).not.toContain('Met by your facts');
     expect(text(section('Match with your facts')!)).toContain(
@@ -747,6 +751,83 @@ describe('JobDetailPage', () => {
     await settle();
   });
 
+  it('distinguishes transferable experience from missing evidence for unconfirmed requirements', async () => {
+    const related = {
+      ...evidence().facts[0]!,
+      body: 'I built event-driven inventory integrations with Azure Event Hubs and REST APIs.',
+    };
+    const logicApps = 'Hands-on Azure Logic Apps experience';
+    const functions = 'Hands-on Azure Functions experience';
+    await load(
+      summarised(
+        [
+          requirement({
+            text: logicApps,
+            quote: logicApps,
+            evidence: evidence({
+              outcome: 'unknown',
+              note: 'Event Hubs and REST APIs show integration experience.',
+              facts: [related],
+            }),
+          }),
+          requirement({
+            id: '00000000-0000-4000-8000-000000000011',
+            kind: 'nice',
+            text: functions,
+            quote: functions,
+            evidence: evidence({
+              outcome: 'unknown',
+              note: 'No facts describe Azure Functions experience.',
+              facts: [],
+            }),
+          }),
+        ],
+        {},
+        { match: matched, text: `${logicApps}\n${functions}` },
+      ),
+    );
+
+    expect(listUnder('Must have')[0]).toContain('Not shown by your facts');
+    expect(listUnder('Must have')[0]).toContain(related.body);
+    expect(listUnder('Must have')[0]).toContain('Transferable experience');
+    expect(listUnder('Nice to have')[0]).toContain('No current related facts are cited.');
+    expect(listUnder('Nice to have')[0]).not.toContain('Transferable experience');
+    const links = Array.from(
+      page().querySelectorAll<HTMLAnchorElement>('app-job-summary a[href="/facts"]'),
+    );
+    expect(links.map((link) => link.getAttribute('aria-label'))).toEqual([
+      `Add evidence in Facts for ${logicApps}`,
+      `Add evidence in Facts for ${functions}`,
+    ]);
+  });
+
+  it('offers to check for related experience when a verified requirement has no match', async () => {
+    await load(summarised([requirement({})]));
+
+    expect(listUnder('Must have')[0]).toContain(
+      'Match with your facts to look for related experience.',
+    );
+    expect(page().querySelector('app-job-summary a[href="/facts"]')).not.toBeNull();
+  });
+
+  it('shows verified requirements and their evidence gaps without a summary', async () => {
+    await load(
+      detail({
+        snapshot: snapshot({
+          requirements: [requirement({ evidence: evidence({ outcome: 'unknown', facts: [] }) })],
+          match: matched,
+        }),
+      }),
+    );
+
+    expect(listUnder('Must have')).toEqual([
+      expect.stringContaining('No current related facts are cited.'),
+    ]);
+    expect(button('Summarise with DeepSeek')).toBeDefined();
+    expect(button('Write a resume')).toBeDefined();
+    expect(page().querySelector('app-job-summary a[href="/facts"]')).not.toBeNull();
+  });
+
   it('cannot match before any fact may be sent', async () => {
     await load(summarised([requirement({})], { factsToSend: 0 }));
     const matchSection = section('Match with your facts')!;
@@ -754,7 +835,7 @@ describe('JobDetailPage', () => {
     expect(matchSection.querySelector('a')!.getAttribute('href')).toBe('/facts');
     expect(button('Match with my facts')!.disabled).toBe(true);
   });
-  it('writes a draft for the job and opens it', async () => {
+  it('offers to write a new draft when verified requirements change and keeps the previous link', async () => {
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     await load(
       detail({
@@ -767,7 +848,7 @@ describe('JobDetailPage', () => {
               createdAt: '2026-10-05T08:00:00.000Z',
               statements: 12,
               rejected: 2,
-              outdated: ['The facts that may be used in drafts have changed since.'],
+              outdated: ['The verified job requirements have changed since.'],
               pdfs: 1,
             },
           ],
@@ -775,31 +856,70 @@ describe('JobDetailPage', () => {
       }),
     );
     const drafts = section('Drafts')!;
+    expect(drafts.querySelector('details')).toBeNull();
+    expect(text(drafts)).toContain('verified requirements and current matching references');
     expect(text(drafts)).toContain('the 1 fact you allowed both to go to DeepSeek');
     const items = [...drafts.querySelectorAll('li')].map((li) => text(li));
     expect(items[0]).toContain('Resume draft, written 5 Oct 2026');
     expect(items[0]).toContain('12 statements, 2 left out by the checks, 1 PDF kept.');
-    expect(items[0]).toContain('The facts that may be used in drafts have changed since.');
+    expect(items[0]).toContain('The verified job requirements have changed since.');
     expect(items[1]).toContain('No cover letter draft yet.');
     expect(drafts.querySelector('li a')!.getAttribute('href')).toBe(
       '/drafts/00000000-0000-4000-8000-000000000020',
     );
-    expect(button('Write again')).toBeDefined();
+    expect(button('Write a new resume')).toBeDefined();
 
-    button('Write a cover letter')!.click();
+    button('Write a new resume')!.click();
     const request = http.expectOne(`/api/snapshots/${snapshotId}/drafts`);
-    expect(request.request.body).toEqual({ kind: 'cover_letter', language: 'en' });
+    expect(request.request.body).toEqual({ kind: 'resume', language: 'en' });
     await settle();
     expect(text(page().querySelector(':scope > [role=status]'))).toContain(
-      'Writing the cover letter with DeepSeek.',
+      'Writing the resume with DeepSeek.',
     );
-    expect(button('Write again')!.disabled).toBe(true);
+    expect(button('Write a new resume')!.disabled).toBe(true);
     request.flush({ id: '00000000-0000-4000-8000-000000000021' } as Draft);
     await settle();
     expect(navigate).toHaveBeenCalledWith(['/drafts', '00000000-0000-4000-8000-000000000021'], {
       queryParamsHandling: 'preserve',
     });
     http.expectOne('/api/model-usage').flush(usage);
+  });
+
+  it('keeps earlier drafts reachable through a collapsed list with dated, language-specific links', async () => {
+    await TestBed.inject(Router).navigateByUrl('/?run=sample-run');
+    const earlierDrafts = [
+      {
+        id: '00000000-0000-4000-8000-000000000022',
+        kind: 'resume' as const,
+        language: 'fi' as const,
+        createdAt: '2026-10-05T08:00:00.000Z',
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000023',
+        kind: 'cover_letter' as const,
+        language: 'zh' as const,
+        createdAt: '2026-10-04T08:00:00.000Z',
+      },
+    ];
+    const job = { ...detail({ snapshot: snapshot() }), earlierDrafts };
+    await load(job);
+
+    const history = section('Drafts')!.querySelector('details');
+    expect(history?.open).toBe(false);
+    const summary = history!.querySelector('summary')!;
+    expect(text(summary)).toBe('Earlier drafts');
+    summary.click();
+    expect(history!.open).toBe(true);
+
+    const links = Array.from(history!.querySelectorAll('a'));
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/drafts/00000000-0000-4000-8000-000000000022?run=sample-run',
+      '/drafts/00000000-0000-4000-8000-000000000023?run=sample-run',
+    ]);
+    expect(links.map((link) => text(link))).toEqual([
+      expect.stringMatching(/^Resume draft, Suomi, 5 Oct 2026/),
+      expect.stringMatching(/^Cover letter draft, 中文, 4 Oct 2026/),
+    ]);
   });
 
   it.each([
@@ -856,15 +976,15 @@ describe('JobDetailPage', () => {
     );
     const select = page().querySelector<HTMLSelectElement>('#draft-language-resume')!;
     expect(select.value).toBe('zh');
-    expect(button('Write again')).toBeUndefined();
+    expect(button('Write a new resume')).toBeUndefined();
     select.value = 'fi';
     select.dispatchEvent(new Event('change'));
     await settle();
-    expect(button('Write again')).toBeDefined();
+    expect(button('Write a new resume')).toBeDefined();
     select.value = 'zh';
     select.dispatchEvent(new Event('change'));
     await settle();
-    expect(button('Write again')).toBeUndefined();
+    expect(button('Write a new resume')).toBeUndefined();
   });
 
   it('preserves a language choice on refresh and resets it for a different job text', async () => {

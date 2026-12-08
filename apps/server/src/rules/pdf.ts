@@ -47,6 +47,24 @@ const short = (text: string) => {
   return tidy.length > 80 ? `${tidy.slice(0, 77)}…` : tidy;
 };
 
+/** A layout reminder for a nearly empty last page that passed the text checks. */
+export function hasSparseLastPage(pages: readonly PdfPage[]): boolean {
+  const last = pages.at(-1);
+  if (!last || pages.length < 2) return false;
+
+  const lines = new Set<number>();
+  let bottom = last.height;
+  let top = 0;
+  for (const { text, y, height } of last.items) {
+    if (decoration.test(text.trim())) continue;
+    lines.add(Math.round(y));
+    bottom = Math.min(bottom, y);
+    top = Math.max(top, y + height);
+    if (lines.size > 5 || top - bottom > last.height / 5) return false;
+  }
+  return lines.size > 0;
+}
+
 /** Why the PDF is not the document with these pieces of text; empty when it is. */
 export function pdfTextProblems(pieces: readonly string[], pages: readonly PdfPage[]): string[] {
   const offPage: string[] = [];

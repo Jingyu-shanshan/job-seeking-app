@@ -38,6 +38,7 @@ const facts = {
   role: 'Backend developer at Acme Oy, 2021-03 – 2024-06',
   result: 'Built the invoice API in Go; cut processing time by about 30%',
   skills: 'Go, PostgreSQL, Kafka',
+  language: 'Finnish: basic',
 };
 
 interface SentDraft {
@@ -60,6 +61,7 @@ const resume = (sent: SentDraft) => ({
     },
   ],
   skills: [{ title: { text: facts.skills, facts: [ref(sent, 'Kafka')] }, bullets: [] }],
+  languages: [{ title: { text: facts.language, facts: [ref(sent, 'Finnish')] }, bullets: [] }],
 });
 
 const coverLetter = (sent: SentDraft) => ({
@@ -248,6 +250,7 @@ describe('review and PDF', needsDatabase, () => {
       ['experience', facts.role],
       ['experience', facts.result],
       ['skill', facts.skills],
+      ['language', facts.language],
     ] as const) {
       const fact = await ok<Fact>(
         { method: 'POST', url: '/api/facts', payload: { kind, body } },
@@ -358,7 +361,7 @@ describe('review and PDF', needsDatabase, () => {
         email: 'test.person@example.com',
         phone: '',
         location: 'Helsinki',
-        links: ['https://github.com/test-person'],
+        links: ['https://github.com/test-person', 'https://www.linkedin.com/in/test-person/'],
       },
     });
     document = await documentOf(resumeDraft.id);
@@ -369,13 +372,20 @@ describe('review and PDF', needsDatabase, () => {
       'Backend developer',
       'test.person@example.com',
       'Helsinki',
-      'github.com/test-person',
+      'GitHub',
+      'LinkedIn',
       'Cut processing time by about 30%.',
       'Experience',
       'Backend developer, Acme Oy, 2021-03 – 2024-06',
       facts.result,
       'Skills',
       facts.skills,
+      'Languages',
+      facts.language,
+    ]);
+    assert.deepEqual(document.blocks.find((block) => block.type === 'contact')?.items.slice(-2), [
+      { text: 'GitHub', href: 'https://github.com/test-person' },
+      { text: 'LinkedIn', href: 'https://www.linkedin.com/in/test-person/' },
     ]);
     assert.deepEqual(document.pdfs, []);
     assert.equal(
@@ -438,6 +448,7 @@ describe('review and PDF', needsDatabase, () => {
         createdAt: undefined,
         fileName: 'Test Person - Resume - Example Pay - Payments Engineer.pdf',
         pages: 1,
+        sparseLastPage: false,
         bytes: file.length,
         sha256: createHash('sha256').update(file).digest('hex'),
         current: true,
@@ -525,7 +536,8 @@ describe('review and PDF', needsDatabase, () => {
       'Test Person',
       'test.person@example.com',
       'Helsinki',
-      'github.com/test-person',
+      'GitHub',
+      'LinkedIn',
       'Dear Hiring Manager,',
       'I am applying for the Payments Engineer role at Example Pay. You are building the APIs that move money for 40,000 merchants.',
       'At Acme Oy I built the invoice API in Go and cut its processing time by about 30%.',
@@ -580,5 +592,90 @@ describe('review and PDF', needsDatabase, () => {
       }
     }
     assert.deepEqual(await documentOf(letter.id), oldDocument);
+  });
+
+  test('a sparse last page is recorded as a layout reminder and the PDF is kept', async () => {
+    const pieces = documentPieces((await documentOf(resumeDraft.id)).blocks);
+    assert.deepEqual(pieces.slice(-2), ['Languages', facts.language]);
+    const file = pdfOf(wrapped(pieces.slice(0, 5)), wrapped(pieces.slice(5, -2)), pieces.slice(-2));
+    const uploads = await Promise.all([upload(resumeDraft.id, file), upload(resumeDraft.id, file)]);
+    assert.deepEqual(uploads.map((response) => response.statusCode).sort(), [200, 201]);
+    const kept = uploads.find((response) => response.statusCode === 201)!;
+    const { pdf, problems } = kept.json<PdfCheck>();
+    assert.deepEqual(problems, []);
+    assert.ok(pdf);
+    assert.equal(pdf.pages, 3);
+    assert.equal(pdf.sparseLastPage, true);
+    assert.deepEqual(
+      (await documentOf(resumeDraft.id)).pdfs.find((p) => p.id === pdf.id),
+      pdf,
+    );
+    assert.deepEqual(
+      uploads.find((response) => response.statusCode === 200)!.json<PdfCheck>().pdf,
+      pdf,
+    );
+
+    const repeated = await upload(resumeDraft.id, file);
+    assert.equal(repeated.statusCode, 200);
+    assert.deepEqual(repeated.json<PdfCheck>().pdf, pdf);
+  });
+
+  test('a legacy draft keeps its URL text and the same PDF bytes after a new draft uses labels', async () => {
+    const { rows } = await pool.query<{ id: string }>(
+      `with call as (
+         insert into model_call (purpose, job_snapshot_id, model, started_at, duration_ms)
+         values ('draft', $1, 'fake', now(), 1) returning id
+       )
+       insert into artifact (job_snapshot_id, kind, model_call_id, document_template_version)
+       select $1, 'cover_letter', id, 1 from call
+       returning id`,
+      [letter.snapshotId],
+    );
+    const { id } = rows[0]!;
+    await pool.query(
+      `insert into artifact_claim (artifact_id, position, body, section, block, line, about, quote)
+       select $1, position, body, section, block, line, about, quote
+       from artifact_claim where artifact_id = $2 and about <> 'me'`,
+      [id, letter.id],
+    );
+
+    const pieces = documentPieces((await documentOf(id)).blocks);
+    assert.ok(pieces.includes('github.com/test-person'));
+    assert.ok(pieces.includes('linkedin.com/in/test-person'));
+    const file = pdfOf(wrapped(pieces));
+    const kept = await upload(id, file);
+    assert.equal(kept.statusCode, 201, kept.body);
+    const { pdf } = kept.json<PdfCheck>();
+    assert.ok(pdf);
+    assert.equal(pdf.sha256, createHash('sha256').update(file).digest('hex'));
+    assert.deepEqual((await documentOf(id)).pdfs, [pdf]);
+    const download = await call({ method: 'GET', url: `/api/document-pdfs/${pdf.id}` });
+    assert.deepEqual(download.rawPayload, file);
+    assert.ok(documentPieces((await documentOf(letter.id)).blocks).includes('GitHub'));
+  });
+
+  test('a compact label keeps its text when its link changes, but its previous PDF is outdated', async () => {
+    const pieces = documentPieces((await documentOf(resumeDraft.id)).blocks);
+    const file = pdfOf(wrapped(pieces));
+    const stored = await upload(resumeDraft.id, file);
+    assert.equal(stored.statusCode, 201, stored.body);
+    const { pdf } = stored.json<PdfCheck>();
+    assert.ok(pdf?.current);
+
+    const profile = await ok<Profile>({ method: 'GET', url: '/api/profile' });
+    await ok<Profile>({
+      method: 'PUT',
+      url: '/api/profile',
+      payload: { ...profile, links: ['https://github.com/new-test-person', profile.links[1]] },
+    });
+    const changed = await documentOf(resumeDraft.id);
+    assert.deepEqual(documentPieces(changed.blocks), pieces);
+    assert.equal(changed.pdfs.find((p) => p.id === pdf.id)?.current, false);
+
+    const repeated = await upload(resumeDraft.id, file);
+    assert.equal(repeated.statusCode, 200);
+    assert.deepEqual(repeated.json<PdfCheck>(), { pdf: { ...pdf, current: false }, problems: [] });
+    const download = await call({ method: 'GET', url: `/api/document-pdfs/${pdf.id}` });
+    assert.deepEqual(download.rawPayload, file);
   });
 });

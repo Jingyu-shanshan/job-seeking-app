@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       # Data-layer tests need a real PostgreSQL; each test file creates its own database here.
       postgres:
@@ -33,9 +33,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       # The restore drill needs pg_dump/pg_restore no older than the server.
-      - name: Install the PostgreSQL 18 client programs
+      - name: Install the PostgreSQL 18 client and CJK fonts for PDF tests
         run: |
-          sudo apt-get install -y postgresql-common
+          sudo apt-get install -y postgresql-common fonts-noto-cjk
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-client-18
           echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"

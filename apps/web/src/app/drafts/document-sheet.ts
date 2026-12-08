@@ -22,14 +22,16 @@ import type { DocumentBlock, DraftKind, DraftLanguage } from '@jsa/shared';
         @case ('contact') {
           <p class="contact">
             @for (item of block.items; track $index) {
-              @if (!$first) {
-                <span class="separator" aria-hidden="true">·</span>
-              }
-              @if (item.href) {
-                <a [href]="item.href">{{ item.text }}</a>
-              } @else {
-                <span>{{ item.text }}</span>
-              }
+              <span class="contact-item">
+                @if (!$first) {
+                  <span class="separator" aria-hidden="true">·</span>
+                }
+                @if (item.href) {
+                  <a [href]="item.href">{{ item.text }}</a>
+                } @else {
+                  <span>{{ item.text }}</span>
+                }
+              </span>
             }
           </p>
         }
@@ -40,14 +42,26 @@ import type { DocumentBlock, DraftKind, DraftLanguage } from '@jsa/shared';
           <p>{{ block.text }}</p>
         }
         @case ('entry') {
-          <p class="entry">{{ block.text }}</p>
+          @let next = blocks()[$index + 1];
+          <div class="entry-group">
+            <p class="entry">{{ block.text }}</p>
+            @if (next?.type === 'bullets') {
+              <ul>
+                @for (item of next.items; track $index) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+            }
+          </div>
         }
         @case ('bullets') {
-          <ul>
-            @for (item of block.items; track $index) {
-              <li>{{ item }}</li>
-            }
-          </ul>
+          @if (blocks()[$index - 1]?.type !== 'entry') {
+            <ul>
+              @for (item of block.items; track $index) {
+                <li>{{ item }}</li>
+              }
+            </ul>
+          }
         }
         @case ('closing') {
           <p class="closing">
@@ -103,6 +117,11 @@ import type { DocumentBlock, DraftKind, DraftLanguage } from '@jsa/shared';
       color: inherit;
       text-decoration: none;
     }
+    .contact-item {
+      display: inline-block;
+      max-width: 100%;
+      vertical-align: top;
+    }
     .separator {
       margin: 0 0.5em;
       color: #888;
@@ -150,6 +169,9 @@ import type { DocumentBlock, DraftKind, DraftLanguage } from '@jsa/shared';
         margin: 0;
         padding: 0;
         box-shadow: none;
+      }
+      .entry-group {
+        break-inside: avoid;
       }
     }
   `,

@@ -111,6 +111,14 @@ const kindNames: Record<DraftKind, string> = { resume: 'Resume', cover_letter: '
                     ? 'Its text is the document’s text.'
                     : 'The document has changed since.'
                 }}
+                @if (pdf.sparseLastPage) {
+                  <p class="notice">
+                    The last page has very little content.
+                    <a [routerLink]="['/drafts', d.draftId]" queryParamsHandling="preserve"
+                      >Review the draft</a
+                    >.
+                  </p>
+                }
               </li>
             }
           </ul>

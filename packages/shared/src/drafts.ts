@@ -118,8 +118,8 @@ export const DraftSchema = Type.Object({
   costUsd: Type.Number({ minimum: 0 }),
   factsSent: Type.Integer({ minimum: 0 }),
   /**
-   * Why the draft is out of date: the facts that may be used changed since, or the job has a newer
-   * text. Empty when writing again would send the same request, which is then refused.
+   * Why the draft is out of date: the allowed facts, verified requirements or match references
+   * changed, or the job has newer text.
    */
   outdated: Type.Array(Type.String()),
   statements: Type.Array(DraftStatementSchema),

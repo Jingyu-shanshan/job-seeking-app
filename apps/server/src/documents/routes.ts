@@ -19,7 +19,7 @@ import {
   documentMissing,
   documentPieces,
 } from '../rules/document.ts';
-import { pdfTextProblems } from '../rules/pdf.ts';
+import { hasSparseLastPage, pdfTextProblems } from '../rules/pdf.ts';
 import { looksLikePdf, readPdf } from './pdf.ts';
 
 // The finished document of a draft and the PDFs of it (T08). The user prints the document page
@@ -33,22 +33,25 @@ interface PdfRow {
   created_at: Date;
   file_name: string;
   pages: number;
+  sparse_last_page: boolean;
   bytes: number;
   body_sha256: string;
   text: string;
+  contact_links_sha256: string | null;
 }
 
-const pdfColumns =
-  'id, created_at, file_name, pages, octet_length(body) as bytes, body_sha256, text';
+const pdfColumns = `id, created_at, file_name, pages, sparse_last_page, octet_length(body) as bytes, body_sha256,
+   text, contact_links_sha256`;
 
-const toPdf = (row: PdfRow, text: string): DocumentPdf => ({
+const toPdf = (row: PdfRow, text: string, linksHash: string | null): DocumentPdf => ({
   id: row.id,
   createdAt: row.created_at.toISOString(),
   fileName: `${row.file_name}.pdf`,
   pages: row.pages,
+  sparseLastPage: row.sparse_last_page,
   bytes: row.bytes,
   sha256: row.body_sha256,
-  current: row.text === text,
+  current: row.text === text && row.contact_links_sha256 === linksHash,
 });
 
 /** A draft as its finished document, with what saving a PDF of it needs. */
@@ -57,9 +60,17 @@ async function documentState(pool: Pool, draftId: string) {
   if (!state) return undefined;
   const { stored, draft } = state;
   const profile = await loadProfile(pool);
-  const blocks = documentBlocks(draft, profile);
+  const blocks = documentBlocks(draft, profile, stored.documentTemplateVersion);
   const pieces = documentPieces(blocks);
   const text = pieces.join('\n');
+  // Compact labels keep the same text when the destination changes.
+  const links = blocks.find((block) => block.type === 'contact')?.items.map((item) => item.href);
+  const linksHash =
+    stored.documentTemplateVersion === 2
+      ? createHash('sha256')
+          .update(JSON.stringify(links ?? []))
+          .digest('hex')
+      : null;
   const { rows } = await pool.query<PdfRow>(
     `select ${pdfColumns} from document_pdf where artifact_id = $1 order by created_at desc`,
     [draftId],
@@ -75,16 +86,16 @@ async function documentState(pool: Pool, draftId: string) {
     blocks,
     missing: documentMissing(draft, profile),
     outdated: draft.outdated,
-    pdfs: rows.map((row) => toPdf(row, text)),
+    pdfs: rows.map((row) => toPdf(row, text, linksHash)),
   };
   const edits = new Map(stored.statements.map((s) => [s.id, s.edit?.id ?? null]));
   const inDocument = draft.statements
     .filter((s) => s.inDocument)
     .map((s) => ({ claim: s.id, edit: edits.get(s.id) ?? null }));
-  return { document, pieces, text, inDocument };
+  return { document, pieces, text, linksHash, inDocument, pdfRows: rows };
 }
 
-/** The newest PDF kept of a draft whose text is still the draft's document, if there is one. */
+/** The newest kept PDF that matches the draft's current document, if there is one. */
 export async function currentPdf(pool: Pool, draftId: string) {
   const state = await documentState(pool, draftId);
   const pdf = state?.document.pdfs.find((p) => p.current);
@@ -134,9 +145,10 @@ export const documentRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (
       if (!state) throw httpError(404, 'There is no such draft.');
       if (state.document.missing.length) throw httpError(409, state.document.missing.join(' '));
 
+      const { text, linksHash } = state;
       const sha256 = createHash('sha256').update(bytes).digest('hex');
-      const kept = state.document.pdfs.find((pdf) => pdf.sha256 === sha256 && pdf.current);
-      if (kept) return { pdf: kept, problems: [] };
+      const kept = state.pdfRows.find((pdf) => pdf.body_sha256 === sha256 && pdf.text === text);
+      if (kept) return { pdf: toPdf(kept, text, linksHash), problems: [] };
 
       const read = await readPdf(bytes);
       if (!read.ok) throw httpError(400, read.reason);
@@ -146,30 +158,39 @@ export const documentRoutes: FastifyPluginAsyncTypebox<{ pool: Pool }> = async (
       try {
         const { rows } = await pool.query<PdfRow>(
           `with new_pdf as (
-             insert into document_pdf (artifact_id, body, file_name, pages, text)
-             values ($1, $2, $3, $4, $5)
+             insert into document_pdf (artifact_id, body, file_name, pages, text, sparse_last_page,
+               contact_links_sha256)
+             values ($1, $2, $3, $4, $5, $6, $7)
              returning ${pdfColumns}, artifact_id
            ),
            statements as (
              insert into document_pdf_statement
                (document_pdf_id, artifact_id, artifact_claim_id, artifact_claim_edit_id)
              select new_pdf.id, new_pdf.artifact_id, s.claim, s.edit
-             from new_pdf, jsonb_to_recordset($6::jsonb) as s(claim uuid, edit uuid)
+             from new_pdf, jsonb_to_recordset($8::jsonb) as s(claim uuid, edit uuid)
            )
-           select id, created_at, file_name, pages, bytes, body_sha256, text from new_pdf`,
+           select * from new_pdf`,
           [
             request.params.id,
             bytes,
             state.document.fileName,
             read.pages.length,
-            state.text,
+            text,
+            hasSparseLastPage(read.pages),
+            linksHash,
             JSON.stringify(state.inDocument),
           ],
         );
-        return reply.code(201).send({ pdf: toPdf(rows[0]!, state.text), problems: [] });
+        return reply.code(201).send({ pdf: toPdf(rows[0]!, text, linksHash), problems: [] });
       } catch (error) {
         // The same file, kept by a request that ran at the same time or for an earlier version.
         if ((error as { code?: string }).code === '23505') {
+          const { rows } = await pool.query<PdfRow>(
+            `select ${pdfColumns} from document_pdf where artifact_id = $1 and body_sha256 = $2`,
+            [request.params.id, sha256],
+          );
+          const same = rows[0];
+          if (same?.text === text) return { pdf: toPdf(same, text, linksHash), problems: [] };
           throw httpError(409, 'The app already has this PDF. Reload the page.');
         }
         throw error;

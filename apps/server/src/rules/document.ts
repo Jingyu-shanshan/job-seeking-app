@@ -69,12 +69,18 @@ export function linkText(url: string): string {
     .replace(/\/$/, '');
 }
 
-function contactBlock(profile: Profile): DocumentBlock[] {
+function contactBlock(profile: Profile, templateVersion: 1 | 2): DocumentBlock[] {
   const items = [
     ...(profile.email ? [{ text: profile.email, href: `mailto:${profile.email}` }] : []),
     ...(profile.phone ? [{ text: profile.phone, href: null }] : []),
     ...(profile.location ? [{ text: profile.location, href: null }] : []),
-    ...profile.links.map((url) => ({ text: linkText(url), href: url })),
+    ...profile.links.map((url) => {
+      const host = templateVersion === 2 ? URL.parse(url)?.hostname : undefined;
+      let text = linkText(url);
+      if (host === 'linkedin.com' || host?.endsWith('.linkedin.com')) text = 'LinkedIn';
+      if (host === 'github.com' || host === 'www.github.com') text = 'GitHub';
+      return { text, href: url };
+    }),
   ];
   return items.length ? [{ type: 'contact', items }] : [];
 }
@@ -86,6 +92,7 @@ const sentences = (statements: readonly DraftStatement[]) =>
 export function documentBlocks(
   draft: Pick<Draft, 'kind' | 'statements' | 'language'>,
   profile: Profile,
+  templateVersion: 1 | 2 = 1,
 ): DocumentBlock[] {
   const { headings, salutation, signOff } = documentText[draft.language];
   const kept = draft.statements.filter((s) => s.inDocument);
@@ -96,7 +103,7 @@ export function documentBlocks(
     for (const s of kept) paragraphs.set(s.block, [...(paragraphs.get(s.block) ?? []), s]);
     return [
       ...name,
-      ...contactBlock(profile),
+      ...contactBlock(profile, templateVersion),
       { type: 'paragraph', text: salutation },
       ...[...paragraphs.values()].map((p): DocumentBlock => ({
         type: 'paragraph',
@@ -112,7 +119,7 @@ export function documentBlocks(
   const blocks: DocumentBlock[] = [
     ...name,
     ...(headline.length ? [{ type: 'headline', text: sentences(headline) } as const] : []),
-    ...contactBlock(profile),
+    ...contactBlock(profile, templateVersion),
     ...(summary.length ? [{ type: 'paragraph', text: sentences(summary) } as const] : []),
   ];
   for (const section of entrySections) {

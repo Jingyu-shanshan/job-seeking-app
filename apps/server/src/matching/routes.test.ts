@@ -157,6 +157,7 @@ describe('criteria and evidence matching', needsDatabase, () => {
     title = 'Platform Engineer',
     location = 'Helsinki, Finland',
     createNew = false,
+    text = jobText,
   ) => {
     const res = await call({
       method: 'POST',
@@ -167,7 +168,7 @@ describe('criteria and evidence matching', needsDatabase, () => {
         ...(createNew ? { createNew: true } : {}),
         url: 'https://careers.example.com/jobs/1',
         // Each job its own text, so that each has its own summary.
-        text: `${jobText}\nJob ${++pasted}.`,
+        text: `${text}\nJob ${++pasted}.`,
       },
     });
     assert.equal(res.statusCode, 201, res.body);
@@ -581,6 +582,129 @@ describe('criteria and evidence matching', needsDatabase, () => {
     assert.deepEqual((await detail(job.id)).snapshot!.match!.outdated, [
       'The requirements have changed since.',
     ]);
+  });
+
+  test('keeps related Azure experience as evidence of transfer while hands-on requirements stay open', async () => {
+    const responsibility = 'You will automate data flows with Azure Logic Apps.';
+    const requirements = [
+      {
+        kind: 'must',
+        text: 'Event-driven integration experience',
+        quote: 'Event-driven integration experience is required.',
+      },
+      {
+        kind: 'must',
+        text: 'Hands-on Azure Logic Apps',
+        quote: 'Hands-on experience with Azure Logic Apps is required.',
+      },
+      {
+        kind: 'must',
+        text: 'Hands-on Azure Functions',
+        quote: 'Hands-on experience with Azure Functions is required.',
+      },
+      { kind: 'nice', text: 'Finnish at work', quote: 'Finnish at work is a plus.' },
+    ];
+    const job = await paste(
+      'Integration Developer',
+      'Helsinki, Finland',
+      true,
+      [responsibility, ...requirements.map((r) => r.quote)].join('\n'),
+    );
+    answer = async () =>
+      chatCompletion(
+        JSON.stringify({
+          responsibilities: [
+            { text: 'Automate flows with Azure Logic Apps', quote: responsibility },
+          ],
+          requirements,
+          fields: nullFields,
+        }),
+      );
+    await summarise(job);
+    answer = normally;
+    const body = 'I built REST APIs and processed Azure Event Hubs events for an inventory system.';
+    const inventory = await addFact('experience', body);
+    decide = (sent) => {
+      const inventoryRef = sent.facts.find((f) => f.text === body)!.ref;
+      return {
+        requirements: sent.requirements.map(({ ref, text }) => {
+          if (text === 'Finnish at work') {
+            return { ref, outcome: 'unknown', facts: [], note: 'No fact mentions Finnish.' };
+          }
+          return text === 'Event-driven integration experience'
+            ? {
+                ref,
+                outcome: 'met',
+                facts: [inventoryRef],
+                note: 'Built APIs and processed inventory events.',
+              }
+            : {
+                ref,
+                outcome: 'unknown',
+                facts: [inventoryRef],
+                note: `Inventory integrations show transferable skills. Evidence of ${text} is missing.`,
+              };
+        }),
+      };
+    };
+    await putCriteria({ ...defaults, mustHaves: { strength: 'hard', ifUnknown: 'to_confirm' } });
+    const response = await match(job.snapshot!.id);
+    assert.equal(response.statusCode, 200, response.body);
+
+    const [system, user] = deepseek.requests.at(-1)!.body.messages;
+    assert.match(system!.content, /each named product needs its own hands-on evidence/i);
+    assert.match(system!.content, /mark it "unknown" and cite the related facts/i);
+    const sent: SentMatch = JSON.parse(user!.content);
+    assert.deepEqual(
+      sent.requirements
+        .map(({ kind, text, quote }) => ({ kind, text, quote }))
+        .sort((a, b) => a.text.localeCompare(b.text)),
+      [...requirements].sort((a, b) => a.text.localeCompare(b.text)),
+    );
+
+    const saved = await detail(job.id);
+    assert.equal(saved.verdict, 'to_confirm');
+    const mustHaves = saved.criteria.find((r) => r.criterion === 'mustHaves')!;
+    assert.equal(mustHaves.outcome, 'unknown');
+    assert.match(mustHaves.reason, /related facts.*more evidence/i);
+    assert.deepEqual(
+      Object.fromEntries(
+        saved.snapshot!.requirements.map((r) => [
+          r.text,
+          [r.evidence!.outcome, r.evidence!.facts.map((f) => [f.versionId, f.current])],
+        ]),
+      ),
+      {
+        'Event-driven integration experience': ['met', [[inventory.current.id, true]]],
+        'Hands-on Azure Logic Apps': ['unknown', [[inventory.current.id, true]]],
+        'Hands-on Azure Functions': ['unknown', [[inventory.current.id, true]]],
+        'Finnish at work': ['unknown', []],
+      },
+    );
+  });
+
+  test('matches only active requirements whose verified quotes still occur in the snapshot', async () => {
+    const job = await summarise(await paste('Integration Lead', 'Helsinki, Finland', true));
+    const removed = job.snapshot!.requirements.find((r) => r.kind === 'nice')!;
+    await pool.query(
+      `insert into job_requirement (job_snapshot_id, body, quote, quote_verified, kind, origin)
+       values ($1, 'Experience in Python', 'Python is required', true, 'must', 'model')`,
+      [job.snapshot!.id],
+    );
+    assert.equal(
+      (await call({ method: 'DELETE', url: `/api/requirements/${removed.id}` })).statusCode,
+      200,
+    );
+    await addFact('skill', 'Four years of Go on internal tooling.');
+
+    const res = await match(job.snapshot!.id);
+    assert.equal(res.statusCode, 200, res.body);
+    const sent: SentMatch = JSON.parse(deepseek.requests.at(-1)!.body.messages[1]!.content);
+    assert.deepEqual(sent.requirements.map((r) => r.text).sort(), [
+      '3+ years of Go',
+      'Fluent English',
+    ]);
+    assert.deepEqual(res.json<JobDetail>().snapshot!.match!.outdated, []);
   });
 
   test('records a failed match with its cost, and keeps no outcome from it', async () => {

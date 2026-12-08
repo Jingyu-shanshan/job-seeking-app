@@ -270,14 +270,7 @@ const verdictLines: Record<JobVerdict, string> = {
       @if (job.snapshot || job.canImport) {
         <section aria-labelledby="summary-heading">
           <h2 id="summary-heading" tabindex="-1">Summary</h2>
-          @if (job.snapshot?.summary) {
-            <app-job-summary
-              [snapshot]="job.snapshot!"
-              [pageBusy]="busy()"
-              (changed)="data.set($event)"
-              (showQuote)="showQuote($event)"
-            />
-          } @else {
+          @if (!job.snapshot?.summary) {
             <p>
               Summarising sends the job text, and nothing about you, to DeepSeek in one request.
               Every point of the summary quotes the job text. This is a paid request processed
@@ -289,6 +282,14 @@ const verdictLines: Record<JobVerdict, string> = {
             <button type="button" [disabled]="busy()" (click)="summarise()">
               Summarise with DeepSeek
             </button>
+          }
+          @if (job.snapshot && (job.snapshot.summary || job.snapshot.requirements.length)) {
+            <app-job-summary
+              [snapshot]="job.snapshot"
+              [pageBusy]="busy()"
+              (changed)="data.set($event)"
+              (showQuote)="showQuote($event)"
+            />
           }
           <p class="hint">{{ usageLine() }}</p>
         </section>

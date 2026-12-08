@@ -123,6 +123,17 @@ describe('DraftPage', () => {
     expect(text()).toContain('Document language: Suomi');
   });
 
+  it('prompts the reader to check the opening evidence and remove duplicate content', async () => {
+    await load(resume());
+    const prompts = Array.from(page().querySelectorAll('#draft-overview ul > li'), (item) =>
+      text(item),
+    );
+    expect(prompts).toEqual([
+      'Does the opening show your strongest evidence for this role?',
+      'Which repeated points can you leave out?',
+    ]);
+  });
+
   it('shows every statement where it goes, with what its checks found', async () => {
     await TestBed.inject(Router).navigateByUrl('/?run=sample-run');
     await load(resume());

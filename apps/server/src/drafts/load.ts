@@ -7,11 +7,13 @@ import type {
   DraftLine,
   DraftSection,
   DraftSummary,
+  JobDetail,
 } from '@jsa/shared';
 import type { Pool, PoolClient } from 'pg';
 import type { FactState } from '../matching/check.ts';
-import { draftOutdated } from '../rules/draft.ts';
+import { draftOutdated, type DraftInputHashes } from '../rules/draft.ts';
 import { isVerbatim, statementProblems, vocabularyOf } from '../rules/statement.ts';
+import { draftInputs, loadDraftContext } from './inputs.ts';
 
 // Reads drafts (T07) and checks their statements against the facts as they are now. The checks
 // are never stored: a fact that changes, is withdrawn or may no longer appear in documents takes
@@ -36,6 +38,7 @@ export interface StoredDraft {
   id: string;
   kind: DraftKind;
   language: DraftLanguage;
+  documentTemplateVersion: 1 | 2;
   jobId: string;
   snapshotId: string;
   title: string;
@@ -45,6 +48,7 @@ export interface StoredDraft {
   model: string;
   costUsd: number;
   sentFacts: string[];
+  inputHashes: DraftInputHashes;
   /** Whether the job has a newer text than the one the draft was written for. */
   newerText: boolean;
   /** PDFs of it the app kept. */
@@ -58,6 +62,7 @@ async function loadStored(pool: Pool | PoolClient, ids: readonly string[]): Prom
     id: string;
     kind: DraftKind;
     language: DraftLanguage;
+    document_template_version: 1 | 2;
     job_id: string;
     job_snapshot_id: string;
     title: string;
@@ -67,10 +72,14 @@ async function loadStored(pool: Pool | PoolClient, ids: readonly string[]): Prom
     model: string;
     cost_usd: string;
     sent_facts: string[];
+    requirements_hash: string;
+    match_evidence_hash: string;
     newer_text: boolean;
     pdfs: number;
   }>(
-    `select a.id, a.kind, a.language, s.job_id, a.job_snapshot_id, s.title, s.company, s.body, a.created_at,
+    `select a.id, a.kind, a.language, a.document_template_version, s.job_id, a.job_snapshot_id,
+       a.requirements_hash, a.match_evidence_hash,
+       s.title, s.company, s.body, a.created_at,
        c.model, c.cost_usd,
        array(select f.fact_version_id::text from artifact_fact f where f.artifact_id = a.id)
          as sent_facts,
@@ -91,6 +100,7 @@ async function loadStored(pool: Pool | PoolClient, ids: readonly string[]): Prom
         id: row.id,
         kind: row.kind,
         language: row.language,
+        documentTemplateVersion: row.document_template_version,
         jobId: row.job_id,
         snapshotId: row.job_snapshot_id,
         title: row.title,
@@ -100,6 +110,10 @@ async function loadStored(pool: Pool | PoolClient, ids: readonly string[]): Prom
         model: row.model,
         costUsd: Number(row.cost_usd),
         sentFacts: row.sent_facts,
+        inputHashes: {
+          requirementsHash: row.requirements_hash,
+          matchEvidenceHash: row.match_evidence_hash,
+        },
         newerText: row.newer_text,
         pdfs: row.pdfs,
         statements: [],
@@ -170,6 +184,31 @@ export async function latestDrafts(
   );
 }
 
+export async function earlierDrafts(
+  pool: Pool,
+  jobId: string,
+  latest: readonly DraftSummary[],
+): Promise<NonNullable<JobDetail['earlierDrafts']>> {
+  const { rows } = await pool.query<{
+    id: string;
+    kind: DraftKind;
+    language: DraftLanguage;
+    created_at: Date;
+  }>(
+    `select a.id, a.kind, a.language, a.created_at
+     from job_snapshot s join artifact a on a.job_snapshot_id = s.id
+     where s.job_id = $1 and a.id <> all($2::uuid[])
+     order by a.created_at desc, a.id`,
+    [jobId, latest.map((draft) => draft.id)],
+  );
+  return rows.map(({ id, kind, language, created_at }) => ({
+    id,
+    kind,
+    language,
+    createdAt: created_at.toISOString(),
+  }));
+}
+
 export async function loadDraft(
   pool: Pool | PoolClient,
   id: string,
@@ -185,11 +224,18 @@ export async function loadDraftState(
   facts: FactState,
 ): Promise<{ stored: StoredDraft; draft: Draft } | undefined> {
   const [stored] = await loadStored(pool, [id]);
-  return stored && { stored, draft: checkDraft(stored, facts) };
+  if (!stored) return undefined;
+  const { requirements, match } = await loadDraftContext(pool, stored.snapshotId, stored.jobText);
+  const { hashes } = draftInputs(requirements, facts, match);
+  return { stored, draft: checkDraft(stored, facts, hashes) };
 }
 
 /** A stored draft with every statement checked against the facts as they are now. */
-export function checkDraft(stored: StoredDraft, facts: FactState): Draft {
+export function checkDraft(
+  stored: StoredDraft,
+  facts: FactState,
+  currentInputs: DraftInputHashes,
+): Draft {
   const context = {
     jobText: stored.jobText,
     jobNames: [stored.title, stored.company ?? ''].join('\n'),
@@ -213,6 +259,8 @@ export function checkDraft(stored: StoredDraft, facts: FactState): Draft {
     outdated: draftOutdated({
       sentFacts: stored.sentFacts,
       citableFacts: facts.citable.map((f) => f.versionId),
+      writtenInputs: stored.inputHashes,
+      currentInputs,
       newerText: stored.newerText,
     }),
     statements: stored.statements.map((s) => {

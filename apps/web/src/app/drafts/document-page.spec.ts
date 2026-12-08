@@ -15,6 +15,7 @@ const pdf: DocumentPdf = {
   createdAt: '2026-10-06T08:00:00.000Z',
   fileName: 'Test Person - Resume - Example Pay - Payments Engineer.pdf',
   pages: 1,
+  sparseLastPage: false,
   bytes: 40_960,
   sha256: 'a'.repeat(64),
   current: true,
@@ -207,6 +208,21 @@ describe('DocumentPage', () => {
     const alert = page().querySelector('[role=alert]')!;
     expect(text(alert.querySelector('p'))).toBe('The app did not keep this PDF:');
     expect([...alert.querySelectorAll('li')].map((li) => text(li))).toEqual(problems);
+  });
+
+  it('shows a sparse last page as a layout reminder beside the kept PDF', async () => {
+    await TestBed.inject(Router).navigateByUrl('/?run=sample-run');
+    const sparse = { ...pdf, pages: 3, sparseLastPage: true };
+    await load(resume({ pdfs: [sparse] }));
+
+    const kept = page().querySelector('.screen-only ul li')!;
+    expect(text(kept)).toContain('3 pages');
+    expect(text(kept)).toContain('Current PDF');
+    expect(text(kept)).toContain('The last page has very little content.');
+    expect([...kept.querySelectorAll('a')].at(-1)?.getAttribute('href')).toBe(
+      `/drafts/${draftId}?run=sample-run`,
+    );
+    expect(page().querySelector('[role=alert]')).toBeNull();
   });
 
   it('refuses a file larger than 2 MB without sending it, and shows a server refusal', async () => {

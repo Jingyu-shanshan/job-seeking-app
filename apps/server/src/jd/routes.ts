@@ -14,7 +14,6 @@ import {
   type JobDetail,
   type JobSource,
   type JobSummary,
-  type Requirement,
   type Snapshot,
 } from '@jsa/shared';
 import type { FastifyBaseLogger } from 'fastify';
@@ -23,17 +22,21 @@ import { jobLinkImportProblem } from '@jsa/shared/job-link-import';
 import Type from 'typebox';
 import { DiscoveryError, type JobText } from '../discovery/adapter.ts';
 import { allAdapters, type RateLimiter } from '../discovery/run.ts';
-import { checkDraft, latestDrafts, summariseDraft } from '../drafts/load.ts';
+import { draftInputs } from '../drafts/inputs.ts';
+import { checkDraft, earlierDrafts, latestDrafts, summariseDraft } from '../drafts/load.ts';
 import { httpError } from '../http-error.ts';
 import {
   type FactState,
   type MatchedRequirement,
+  type RequirementRow,
   checkJobs,
   latestMatches,
+  loadCurrentRequirements,
   loadFactState,
+  matchChanges,
+  verifiedRequirements,
 } from '../matching/check.ts';
 import { matchSnapshot } from '../matching/match.ts';
-import { matchOutdated } from '../rules/match.ts';
 import { quoteFinder } from '../rules/quote.ts';
 import { sourcesToRequest } from '../rules/sources.ts';
 import { jobLink } from '../rules/job-link.ts';
@@ -106,16 +109,6 @@ interface SummaryRow {
   cost_usd: string;
   responsibilities: JobSummary['responsibilities'];
   fields: JobSummary['fields'];
-}
-
-interface RequirementRow {
-  id: string;
-  body: string;
-  quote: string;
-  quote_verified: boolean;
-  kind: Requirement['kind'];
-  origin: Requirement['origin'];
-  created_at: Date;
 }
 
 export async function postingsOf(pool: Pool, jobId: string): Promise<PostingRow[]> {
@@ -213,6 +206,8 @@ export async function loadJobDetail(pool: Pool, jobId: string): Promise<JobDetai
     checkJobs(pool, [{ id: jobId, ...head }]),
   ]);
   const check = checks.get(jobId)!;
+  const snapshot = current ? await loadSnapshot(pool, current, facts) : null;
+  const previous = snapshot ? await earlierDrafts(pool, jobId, snapshot.drafts) : [];
   return {
     id: jobId,
     ...head,
@@ -221,8 +216,9 @@ export async function loadJobDetail(pool: Pool, jobId: string): Promise<JobDetai
     canEditDetails: await canEditJobDetails(pool, jobId),
     saved: saved !== undefined,
     alerts,
-    snapshot: current ? await loadSnapshot(pool, current, facts) : null,
+    snapshot,
     earlierSnapshots: current?.earlier ?? 0,
+    ...(previous.length ? { earlierDrafts: previous } : {}),
     verdict: check.verdict,
     criteria: check.criteria,
     factsToSend: facts.sendable.length,
@@ -256,11 +252,7 @@ async function loadSnapshot(pool: Pool, row: SnapshotRow, facts: FactState): Pro
        where s.job_snapshot_id = $1`,
       [row.id],
     ),
-    pool.query<RequirementRow>(
-      `select id, body, quote, quote_verified, kind, origin, created_at from job_requirement
-       where job_snapshot_id = $1 and removed_at is null`,
-      [row.id],
-    ),
+    loadCurrentRequirements(pool, row.id),
     latestMatches(pool, [row.id]),
     latestDrafts(pool, row.id),
     pool.query<JobReading>(
@@ -272,13 +264,16 @@ async function loadSnapshot(pool: Pool, row: SnapshotRow, facts: FactState): Pro
   ]);
   const summary = summaries.rows[0];
   const match = matches.get(row.id);
+  const verified = verifiedRequirements(requirements, row.body);
+  const verifiedIds = new Set(verified.map((r) => r.id));
+  const { hashes } = draftInputs(verified, facts, match);
 
   const find = quoteFinder(row.body);
   const position = (r: RequirementRow) => {
-    const at = r.quote_verified ? find(r.quote) : -1;
+    const at = verifiedIds.has(r.id) ? find(r.quote) : -1;
     return at < 0 ? Number.MAX_SAFE_INTEGER : at;
   };
-  const ordered = requirements.rows
+  const ordered = requirements
     .map((r) => ({ r, at: position(r) }))
     .sort((a, b) => a.at - b.at || a.r.created_at.getTime() - b.r.created_at.getTime())
     .map(({ r }) => r);
@@ -306,7 +301,7 @@ async function loadSnapshot(pool: Pool, row: SnapshotRow, facts: FactState): Pro
       id: r.id,
       text: r.body,
       quote: r.quote,
-      quoteVerified: r.quote_verified,
+      quoteVerified: verifiedIds.has(r.id),
       kind: r.kind,
       origin: r.origin,
       evidence: evidenceOf(match?.requirements.get(r.id), facts),
@@ -317,15 +312,10 @@ async function loadSnapshot(pool: Pool, row: SnapshotRow, facts: FactState): Pro
           model: match.model,
           costUsd: match.costUsd,
           factsSent: match.sentFacts.length,
-          outdated: matchOutdated({
-            sentFacts: match.sentFacts,
-            sendableFacts: facts.sendable.map((f) => f.versionId),
-            matchedRequirements: match.requirements.keys(),
-            currentRequirements: requirements.rows.filter((r) => r.quote_verified).map((r) => r.id),
-          }),
+          outdated: matchChanges(match, facts, verified),
         }
       : null,
-    drafts: drafts.map((draft) => summariseDraft(checkDraft(draft, facts), draft.pdfs)),
+    drafts: drafts.map((draft) => summariseDraft(checkDraft(draft, facts, hashes), draft.pdfs)),
   };
 }
 

@@ -24,12 +24,12 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   template: `
     @let job = this.job();
     <p>
-      Writing a draft sends this job’s text and the {{ plural(job.factsToDraft, 'fact') }} you
-      allowed both to go to DeepSeek and to appear in documents, in one request; nothing else about
-      you, and no name or contact details. Every statement must cite your facts or quote the job
-      text, and the app checks its numbers, dates and names against them: a statement that fails is
-      left out of the document. This is a paid request processed outside the EU; its cost is
-      recorded afterwards.
+      Writing a draft sends this job’s text, verified requirements and current matching references
+      when available, and the {{ plural(job.factsToDraft, 'fact') }} you allowed both to go to
+      DeepSeek and to appear in documents. The app sends this in one paid request processed outside
+      the EU and records its cost. Statements about you cite facts and statements about the job
+      quote its text. The app checks their numbers, dates and names and leaves out statements that
+      fail.
     </p>
     <p>
       Read each statement and its evidence before using a draft. A check passing does not prove its
@@ -59,10 +59,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
             }}.
             <span class="hint">Written in {{ languageNames[d.language] }}.</span>
             @if (d.outdated.length) {
-              <p class="warning">
-                {{ d.outdated.join(' ') }} Review the current text and facts before using this
-                draft.
-              </p>
+              <p class="warning">{{ d.outdated.join(' ') }}</p>
             }
           } @else {
             No {{ draftNames[kind] }} draft yet.
@@ -91,13 +88,28 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
                 [disabled]="busy() || job.factsToDraft === 0"
                 (click)="write.emit({ kind, language: language(kind) })"
               >
-                {{ d ? 'Write again' : 'Write a ' + draftNames[kind] }}
+                {{ (d ? 'Write a new ' : 'Write a ') + draftNames[kind] }}
               </button>
             }
           </div>
         </li>
       }
     </ul>
+    @if (job.earlierDrafts?.length) {
+      <details>
+        <summary>Earlier drafts</summary>
+        <ul>
+          @for (draft of job.earlierDrafts; track draft.id) {
+            <li>
+              <a [routerLink]="['/drafts', draft.id]" queryParamsHandling="preserve"
+                >{{ capital(draftNames[draft.kind]) }} draft, {{ languageNames[draft.language] }},
+                {{ draft.createdAt | date: 'd MMM y, HH:mm' }}</a
+              >
+            </li>
+          }
+        </ul>
+      </details>
+    }
   `,
   styles: `
     li {
